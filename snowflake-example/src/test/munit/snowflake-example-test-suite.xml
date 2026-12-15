@@ -18,6 +18,27 @@
     </munit:validation>
   </munit:test>
 
+  <munit:test name="show-chained-with-pipe-operator-and-drop-is-rejected" expectedErrorType="SNOWFLAKE-META:REJECTED">
+    <munit:execution>
+      <flow-ref name="chainedPipeFlow"/>
+    </munit:execution>
+  </munit:test>
+
+  <munit:test name="show-chained-with-semicolon-and-drop-is-rejected" expectedErrorType="SNOWFLAKE-META:REJECTED">
+    <munit:execution>
+      <flow-ref name="chainedSemicolonFlow"/>
+    </munit:execution>
+  </munit:test>
+
+  <munit:test name="desc-returns-rows-from-real-snowflake">
+    <munit:execution>
+      <flow-ref name="describeFlow"/>
+    </munit:execution>
+    <munit:validation>
+      <munit-tools:assert-that expression="#[sizeOf(payload) &gt; 0]" is="#[MunitTools::equalTo(true)]"/>
+    </munit:validation>
+  </munit:test>
+
   <munit:test name="drop-statement-raises-typed-error" expectedErrorType="SNOWFLAKE-META:REJECTED">
     <munit:execution>
       <flow-ref name="rejectedFlow"/>

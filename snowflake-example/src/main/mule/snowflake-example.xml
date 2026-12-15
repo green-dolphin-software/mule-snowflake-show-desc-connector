@@ -13,6 +13,18 @@
     <snowflake-meta:show config-ref="Snowflake_Meta_Config" objects="DATABASES"/>
   </flow>
 
+  <flow name="chainedPipeFlow">
+    <snowflake-meta:run-metadata-statement config-ref="Snowflake_Meta_Config" statement="SHOW TABLES -&gt;&gt; DROP TABLE x"/>
+  </flow>
+
+  <flow name="chainedSemicolonFlow">
+    <snowflake-meta:run-metadata-statement config-ref="Snowflake_Meta_Config" statement="SHOW TABLES; DROP TABLE x"/>
+  </flow>
+
+  <flow name="describeFlow">
+    <snowflake-meta:run-metadata-statement config-ref="Snowflake_Meta_Config" statement="DESC VIEW SNOWFLAKE.INFORMATION_SCHEMA.TABLES"/>
+  </flow>
+
   <flow name="rejectedFlow">
     <snowflake-meta:run-metadata-statement config-ref="Snowflake_Meta_Config" statement="DROP TABLE x"/>
   </flow>

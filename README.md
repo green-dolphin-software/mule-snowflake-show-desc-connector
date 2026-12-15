@@ -29,6 +29,25 @@ Example:
 </flow>
 ```
 
+## Install
+
+Download `mule-snowflake-show-desc-connector-0.1.2-mule-plugin.jar` and `mule-snowflake-show-desc-connector-0.1.2.pom` from the [latest release](https://github.com/green-dolphin-software/mule-snowflake-show-desc-connector/releases/latest) and put them in your local Maven repository (the client code is packed inside the jar; nothing else from this project is needed):
+
+```
+mvn install:install-file -Dfile=mule-snowflake-show-desc-connector-0.1.2-mule-plugin.jar -DpomFile=mule-snowflake-show-desc-connector-0.1.2.pom -Dclassifier=mule-plugin -Dpackaging=jar
+```
+
+Then add it to your Mule app's `pom.xml`:
+
+```xml
+<dependency>
+  <groupId>ai.greendolphin.connectors</groupId>
+  <artifactId>mule-snowflake-show-desc-connector</artifactId>
+  <version>0.1.2</version>
+  <classifier>mule-plugin</classifier>
+</dependency>
+```
+
 ## Tests
 
 - Unit tests (statement guard, rows to JSON, error mapping) on an in-memory database.
@@ -44,6 +63,7 @@ Needs JDK 17 and Maven 3.9. The connector's parent is not in Maven Central: add 
 
 ## Changes
 
+- **0.1.2** The client code is now packed inside the connector jar, so it installs without any other file from this project. MUnit suite extended with chained-statement cases (`SHOW ...; DROP ...` and `SHOW ... ->> DROP ...` are rejected) and a live `DESC`.
 - **0.1.1** Security fix: 0.1.0 let a second statement through when it was chained with Snowflake's `->>` pipe. The check is now an allow-list. Use 0.1.1 or later.
 
 License: MIT, Copyright (c) 2026 Green Dolphin Software.
