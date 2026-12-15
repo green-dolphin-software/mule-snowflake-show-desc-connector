@@ -1,6 +1,6 @@
 # SPEC - Snowflake SHOW/DESC for Mule 4 (by Green Dolphin Software)
 
-Status: private; tested against a Green Dolphin Snowflake trial account (see tests) once the integration test has run; unit tests use an in-memory H2 database.
+Status: first public release. Unit tests use an in-memory database; live tests ran against a Green Dolphin Snowflake trial account.
 
 ## Problem (Salesforce IdeaExchange, MuleSoft / Connectors)
 "Show, Desc snowflake statement execution operation in snowflake connector": MuleSoft's Snowflake connector execute operation returns -2 for `SHOW ...` and `DESC TABLE ...` instead of the result set (http://ideas.salesforce.com/s/idea/a0B8W00000QKxquUAD, read 2026-12-14).
