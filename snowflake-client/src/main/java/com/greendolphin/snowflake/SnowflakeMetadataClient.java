@@ -1,0 +1,119 @@
+package com.greendolphin.snowflake;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.security.KeyFactory;
+import java.security.PrivateKey;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+
+/**
+ * Runs one SHOW / DESC / DESCRIBE statement and returns the rows as JSON.
+ * By Green Dolphin Software.
+ */
+public class SnowflakeMetadataClient {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    public static final int DEFAULT_MAX_ROWS = 10_000;
+
+    /** Opens connections; replaced in unit tests. */
+    interface ConnectionFactory {
+        Connection open() throws SQLException;
+    }
+
+    private final SnowflakeConfig cfg;
+    private final ConnectionFactory factory;
+
+    public SnowflakeMetadataClient(SnowflakeConfig cfg) {
+        this.cfg = cfg;
+        this.factory = this::connect;
+    }
+
+    SnowflakeMetadataClient(ConnectionFactory factory) {
+        this.cfg = null;
+        this.factory = factory;
+    }
+
+    /** @return JSON array of row objects keyed by column name. */
+    public String run(String statement, Integer maxRows) {
+        String sql = StatementGuard.check(statement);
+        int limit = maxRows == null ? DEFAULT_MAX_ROWS : Math.max(1, maxRows);
+        try (Connection c = factory.open(); Statement st = c.createStatement()) {
+            st.setMaxRows(limit);
+            boolean hasResultSet = st.execute(sql);
+            List<Map<String, Object>> rows = new ArrayList<>();
+            if (hasResultSet) {
+                try (ResultSet rs = st.getResultSet()) {
+                    ResultSetMetaData md = rs.getMetaData();
+                    int n = md.getColumnCount();
+                    while (rs.next()) {
+                        Map<String, Object> row = new LinkedHashMap<>();
+                        for (int i = 1; i <= n; i++) row.put(md.getColumnLabel(i), value(rs.getObject(i)));
+                        rows.add(row);
+                    }
+                }
+            }
+            return JSON.writeValueAsString(rows);
+        } catch (SQLException e) {
+            throw map(e);
+        } catch (JsonProcessingException e) {
+            throw new MetadataException(MetadataException.Kind.SQL, "Could not serialize the result", e);
+        }
+    }
+
+    private static Object value(Object o) {
+        if (o == null || o instanceof Number || o instanceof Boolean || o instanceof String) return o;
+        return o.toString();
+    }
+
+    private Connection connect() throws SQLException {
+        Properties p = new Properties();
+        p.put("user", cfg.user());
+        p.put("application", "GreenDolphinMuleShowDesc");
+        if (cfg.privateKeyPem() != null && !cfg.privateKeyPem().isBlank()) {
+            p.put("privateKey", parsePrivateKey(cfg.privateKeyPem()));
+        } else {
+            p.put("password", cfg.password() == null ? "" : cfg.password());
+        }
+        putIf(p, "role", cfg.role());
+        putIf(p, "warehouse", cfg.warehouse());
+        putIf(p, "db", cfg.database());
+        putIf(p, "schema", cfg.schema());
+        return DriverManager.getConnection(cfg.jdbcUrl(), p);
+    }
+
+    private static void putIf(Properties p, String k, String v) {
+        if (v != null && !v.isBlank()) p.put(k, v);
+    }
+
+    static PrivateKey parsePrivateKey(String pem) {
+        try {
+            String b64 = pem.replaceAll("-----[A-Z ]+-----", "").replaceAll("\\s", "");
+            return KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(Base64.getDecoder().decode(b64)));
+        } catch (Exception e) {
+            throw new MetadataException(MetadataException.Kind.AUTH, "Private key is not an unencrypted PKCS8 PEM RSA key");
+        }
+    }
+
+    private static MetadataException map(SQLException e) {
+        String state = e.getSQLState() == null ? "" : e.getSQLState();
+        // Messages carry only the Snowflake error code, never the server text.
+        String msg = "Snowflake error code " + e.getErrorCode() + " (SQLSTATE " + state + ")";
+        if (state.startsWith("08") || e.getErrorCode() == 390100 || e.getErrorCode() == 390144) {
+            return new MetadataException(state.startsWith("08") && e.getErrorCode() != 390100
+                    ? MetadataException.Kind.CONNECTIVITY : MetadataException.Kind.AUTH, msg, e);
+        }
+        return new MetadataException(MetadataException.Kind.SQL, msg, e);
+    }
+}
