@@ -1,0 +1,47 @@
+# Snowflake SHOW/DESC for Mule 4
+
+A free Mule 4 connector module that runs Snowflake `SHOW` and `DESCRIBE` statements and returns the rows as JSON, by Green Dolphin Software.
+
+## Why
+
+MuleSoft's Snowflake connector execute operation returns `-2` instead of rows for statements such as `SHOW EXTERNAL TABLES IN DATABASE ...` and `DESC TABLE ...`. This was requested in Salesforce IdeaExchange as ["Show, Desc snowflake statement execution operation in snowflake connector"](https://ideas.salesforce.com/s/idea/a0B8W00000QKxquUAD). This module fills that gap for metadata statements. It is a separate module, not a replacement for MuleSoft's connector: use that one for queries and writes.
+
+Not affiliated with or endorsed by Snowflake or MuleSoft.
+
+## What it does
+
+- Operations `snowflake-meta:show`, `snowflake-meta:describe` and `snowflake-meta:run-metadata-statement`.
+- Runs the statement with JDBC `Statement.execute()` and reads `getResultSet()`, so `SHOW` and `DESC` return rows.
+- Read-only by design: exactly one `SHOW`, `DESC` or `DESCRIBE` statement is accepted. Anything else (`SELECT`, `DROP`, `USE ROLE`, several statements, comments) is rejected before it reaches Snowflake with the typed error `SNOWFLAKE-META:REJECTED`.
+- Typed errors: `SNOWFLAKE-META:REJECTED`, `AUTH`, `SQL`, `CONNECTIVITY`. Error messages carry only the Snowflake error code, never credentials, keys or server text.
+- Connection: account identifier (`ORG-ACCOUNT`), user, and a PKCS8 PEM private key (key pair) or a password, plus optional role, warehouse, database, schema. Snowflake may require MFA for password sign-in; a key pair on a service user is the usual route.
+- Needs Mule 4.6 or later (Java 17).
+
+Example:
+
+```xml
+<snowflake-meta:config name="Snowflake_Meta_Config">
+  <snowflake-meta:account-connection account="${snowflake.account}" user="${snowflake.user}" privateKeyPem="${secure::snowflake.key}"/>
+</snowflake-meta:config>
+
+<flow name="listDatabases">
+  <snowflake-meta:show config-ref="Snowflake_Meta_Config" objects="DATABASES"/>
+</flow>
+```
+
+## Tests
+
+- Unit tests (statement guard, rows to JSON, error mapping) on an in-memory database.
+- A live test and a MUnit suite that run against a real Snowflake account when `GD_SF_ACCOUNT`, `GD_SF_USER` and `GD_SF_KEY_PEM` are set in the environment; otherwise the live test is skipped.
+
+```
+mvn -f snowflake-client/pom.xml install
+mvn -f snowflake-connector/pom.xml install
+mvn -f snowflake-example/pom.xml test
+```
+
+Needs JDK 17 and Maven 3.9.
+
+---
+**Built by [Green Dolphin Software](https://greendolphin.ai)** - we build integrations and plugins for Salesforce, MuleSoft and the tools around them.
+Need a custom plugin or an integration built? [Tell us about your project](https://greendolphin.ai/intake?utm_source=mulesoft&utm_medium=plugin&utm_campaign=mule-snowflake-show-desc-connector)
