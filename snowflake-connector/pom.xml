@@ -8,11 +8,11 @@
   </parent>
   <groupId>ai.greendolphin.connectors</groupId>
   <artifactId>mule-snowflake-show-desc-connector</artifactId>
-  <version>0.1.0-SNAPSHOT</version>
+  <version>0.1.1</version>
   <packaging>mule-extension</packaging>
   <properties><min.mule.version>4.6.0</min.mule.version></properties>
   <name>Snowflake SHOW/DESC for Mule 4 (by Green Dolphin Software)</name>
   <dependencies>
-    <dependency><groupId>ai.greendolphin.connectors</groupId><artifactId>snowflake-client</artifactId><version>0.1.0-SNAPSHOT</version></dependency>
+    <dependency><groupId>ai.greendolphin.connectors</groupId><artifactId>snowflake-client</artifactId><version>0.1.1</version></dependency>
   </dependencies>
 </project>

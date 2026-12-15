@@ -43,4 +43,18 @@ class SnowflakeLiveIT {
     void rejectedStatementsStayRejectedLive() {
         assertThrows(MetadataException.class, () -> live().run("SELECT CURRENT_USER()", null));
     }
+
+    @Test
+    void describeAndShowExternalTablesReturnRealResults() {
+        SnowflakeMetadataClient c = live();
+        String desc = c.run("DESC VIEW SNOWFLAKE.INFORMATION_SCHEMA.TABLES", null);
+        assertTrue(desc.contains("TABLE_NAME"), "DESC lists the columns");
+        assertTrue(c.run("SHOW EXTERNAL TABLES IN DATABASE SNOWFLAKE", null).startsWith("["));
+    }
+
+    @Test
+    void chainedStatementNeverReachesSnowflake() {
+        MetadataException e = assertThrows(MetadataException.class, () -> live().run("SHOW DATABASES ->> SELECT 1", null));
+        assertEquals(MetadataException.Kind.REJECTED, e.kind());
+    }
 }

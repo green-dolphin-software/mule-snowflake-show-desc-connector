@@ -25,8 +25,9 @@ public final class StatementGuard {
             throw new MetadataException(MetadataException.Kind.REJECTED,
                     "Only SHOW, DESC and DESCRIBE statements are allowed (got " + first.substring(0, Math.min(first.length(), 12)) + ")");
         }
-        if (hasSemicolonOutsideQuotes(s) || s.contains("--") || s.contains("/*")) {
-            throw new MetadataException(MetadataException.Kind.REJECTED, "Use one statement without comments or semicolons");
+        if (!isSinglePlainStatement(s)) {
+            throw new MetadataException(MetadataException.Kind.REJECTED,
+                    "Use one plain statement: no comments, semicolons, pipes (->>), $$ or unclosed quotes");
         }
         return s;
     }
@@ -45,13 +46,30 @@ public final class StatementGuard {
         return t;
     }
 
-    private static boolean hasSemicolonOutsideQuotes(String s) {
-        char q = 0;
-        for (char c : s.toCharArray()) {
-            if (q != 0) { if (c == q) q = 0; }
-            else if (c == '\'' || c == '"') q = c;
-            else if (c == ';') return true;
+    /**
+     * Allow-list scan. Outside quotes only the characters a SHOW or DESC needs are accepted, so operators that
+     * chain statements (";" and the "->>" pipe) or start a comment cannot get through. A backslash escapes the
+     * next character inside single quotes, as in Snowflake; a quote that never closes is rejected.
+     */
+    private static boolean isSinglePlainStatement(String s) {
+        char quote = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (quote != 0) {
+                if (c == '\\' && quote == '\'') i++;
+                else if (c == quote) quote = 0;
+                continue;
+            }
+            if (c == '\'' || c == '"') {
+                quote = c;
+                continue;
+            }
+            if (!Character.isLetterOrDigit(c) && !Character.isWhitespace(c) && "_$.,()=@%~/:-*".indexOf(c) < 0) return false;
+            if (i > 0) {
+                String pair = s.substring(i - 1, i + 1);
+                if (pair.equals("--") || pair.equals("//") || pair.equals("/*") || pair.equals("$$")) return false;
+            }
         }
-        return false;
+        return quote == 0;
     }
 }

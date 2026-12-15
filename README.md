@@ -12,7 +12,7 @@ Not affiliated with or endorsed by Snowflake or MuleSoft.
 
 - Operations `snowflake-meta:show`, `snowflake-meta:describe` and `snowflake-meta:run-metadata-statement`.
 - Runs the statement with JDBC `Statement.execute()` and reads `getResultSet()`, so `SHOW` and `DESC` return rows.
-- Read-only by design: exactly one `SHOW`, `DESC` or `DESCRIBE` statement is accepted. Anything else (`SELECT`, `DROP`, `USE ROLE`, several statements, comments) is rejected before it reaches Snowflake with the typed error `SNOWFLAKE-META:REJECTED`.
+- Read-only by design: exactly one `SHOW`, `DESC` or `DESCRIBE` statement is accepted. Anything else (`SELECT`, `DROP`, `USE ROLE`, several statements, statements chained with `;` or the `->>` pipe, comments inside the statement) is rejected before it reaches Snowflake with the typed error `SNOWFLAKE-META:REJECTED`. A comment before the statement is dropped. As with any tool, give the Snowflake user a role with only the rights it needs.
 - Typed errors: `SNOWFLAKE-META:REJECTED`, `AUTH`, `SQL`, `CONNECTIVITY`. Error messages carry only the Snowflake error code, never credentials, keys or server text.
 - Connection: account identifier (`ORG-ACCOUNT`), user, and a PKCS8 PEM private key (key pair) or a password, plus optional role, warehouse, database, schema. Snowflake may require MFA for password sign-in; a key pair on a service user is the usual route.
 - Needs Mule 4.6 or later (Java 17).
@@ -40,7 +40,11 @@ mvn -f snowflake-connector/pom.xml install
 mvn -f snowflake-example/pom.xml test
 ```
 
-Needs JDK 17 and Maven 3.9.
+Needs JDK 17 and Maven 3.9. The connector's parent is not in Maven Central: add `https://repository.mulesoft.org/releases/` as a repository and plugin repository in your Maven `settings.xml`.
+
+## Changes
+
+- **0.1.1** Security fix: 0.1.0 let a second statement through when it was chained with Snowflake's `->>` pipe. The check is now an allow-list. Use 0.1.1 or later.
 
 License: MIT, Copyright (c) 2026 Green Dolphin Software.
 
