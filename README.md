@@ -2,6 +2,8 @@
 
 A free Mule 4 connector module that runs Snowflake `SHOW` and `DESCRIBE` statements and returns the rows as JSON, by Green Dolphin Software.
 
+> **Known issue in v0.1.2: if Snowflake stops answering partway through a reply, the call can wait for more than 10 minutes. A fix is in progress.**
+
 ## Why
 
 MuleSoft's Snowflake connector execute operation returns `-2` instead of rows for statements such as `SHOW EXTERNAL TABLES IN DATABASE ...` and `DESC TABLE ...`. This was requested in Salesforce IdeaExchange as ["Show, Desc snowflake statement execution operation in snowflake connector"](https://ideas.salesforce.com/s/idea/a0B8W00000QKxquUAD). This module fills that gap for metadata statements. It is a separate module, not a replacement for MuleSoft's connector: use that one for queries and writes.
