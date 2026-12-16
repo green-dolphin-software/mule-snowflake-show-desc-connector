@@ -4,14 +4,20 @@ A free Mule 4 connector module that runs Snowflake `SHOW` and `DESCRIBE` stateme
 
 ## Time limit
 
-Each operation is limited to 60 seconds. When the limit is reached it fails with `SNOWFLAKE-META:CONNECTIVITY` and the message says so. If a statement needs longer, for example a slow `SHOW` on a large account, raise the limit with `timeoutSeconds` on the connection: `timeoutSeconds="180"`. It can be 1 to 1800 (30 minutes) and cannot be switched off.
+Each operation is limited to 60 seconds. When the limit is reached it fails with `SNOWFLAKE-META:CONNECTIVITY` and the message says so. If a statement needs longer, for example a slow `SHOW` on a large account, raise the limit with `timeoutSeconds` on the connection: `timeoutSeconds="180"`. It can be 1 to 1800 (30 minutes). `timeoutSeconds="0"` switches the limit off (see Proxies).
 
 - The limit covers everything: sign-in, waiting for a warehouse to start (a slow warehouse start counts), the statement, reading the rows and the driver's own retries. When it runs out, the connector closes the call's connections and nothing is sent again.
 - A statement may still finish in Snowflake after the limit. It only reads, so nothing changes there.
 - The driver retries a failed request at most 3 times (its own default is 7). These operations only read, so let your flow retry if you want more.
 - After the limit, the call's thread can take a short while to end. At most 16 calls run or shut down at the same time in one app; a further call waits for a free place, within its own time limit.
 - `account` may only contain letters, digits, dot, hyphen and underscore. Anything else is refused with `SNOWFLAKE-META:REJECTED` before connecting.
-- To be able to stop the driver, the connector routes each call through a short-lived proxy on `127.0.0.1`. TLS to Snowflake stays end to end. An HTTP proxy set for the JVM (`https.proxyHost`) is used; a proxy that needs a username and password is not supported.
+- To be able to stop the driver, the connector routes each call through a short-lived proxy inside your app. It listens on `127.0.0.1` only, on a random port, only while a call runs, and only for the driver, which holds a random secret. It forwards TLS to your Snowflake account and to Snowflake's result storage (S3, Azure Blob Storage, Google Cloud Storage), plus the driver's certificate revocation checks. It does not decrypt or log anything: the driver checks Snowflake's certificate itself.
+
+### Proxies
+
+If you reach Snowflake through an HTTP proxy, keep your settings as they are. The connector uses the same JVM settings as the driver did in 0.1.2: `http.useProxy` with `http.proxyHost` and `http.proxyPort` (and `http.proxyUser`, `http.proxyPassword` if the proxy wants a login, or the `https.` variants), `http.nonProxyHosts`, or the standard `https.proxyHost` and `https.proxyPort`.
+
+With the time limit on, a proxy login must be Basic. If your proxy needs something else (Digest, NTLM, Kerberos), or anything else about your network does not work with the limit on, set `timeoutSeconds="0"`: the connector then connects exactly as 0.1.2 did, with none of the above. Without the limit, a Snowflake reply that stops partway can hang the call.
 
 ## Why
 

@@ -43,7 +43,7 @@ public class SnowflakeConnectionProvider implements CachedConnectionProvider<Sno
     @Parameter
     @Optional(defaultValue = "60")
     @DisplayName("Time limit (seconds)")
-    @Summary("Limit for one operation, including sign-in and a warehouse that has to start. Raise it for a slow SHOW on a large account, up to 1800.")
+    @Summary("Limit for one operation, including sign-in and a warehouse that has to start. Raise it for a slow SHOW on a large account, up to 1800. 0 connects without a limit, as in 0.1.2.")
     private int timeoutSeconds;
 
     @Override

@@ -70,8 +70,8 @@ public class SnowflakeMetadataClient {
     }
 
     public SnowflakeMetadataClient(SnowflakeConfig cfg, Duration callTimeout) {
-        if (callTimeout == null || callTimeout.compareTo(Duration.ofSeconds(1)) < 0 || callTimeout.compareTo(MAX_TIMEOUT) > 0) {
-            throw new MetadataException(MetadataException.Kind.REJECTED, "timeoutSeconds must be between 1 and " + MAX_TIMEOUT.toSeconds() + ". The time limit cannot be switched off");
+        if (callTimeout == null || (!callTimeout.isZero() && callTimeout.compareTo(Duration.ofSeconds(1)) < 0) || callTimeout.compareTo(MAX_TIMEOUT) > 0) {
+            throw new MetadataException(MetadataException.Kind.REJECTED, "timeoutSeconds must be between 1 and " + MAX_TIMEOUT.toSeconds() + ", or 0 to connect without the time limit");
         }
         this.cfg = cfg;
         this.factory = null;
@@ -89,6 +89,8 @@ public class SnowflakeMetadataClient {
         if (refusal != null) throw new MetadataException(MetadataException.Kind.REJECTED, refusal);
         String sql = StatementGuard.check(statement);
         int limit = maxRows == null ? DEFAULT_MAX_ROWS : Math.max(1, maxRows);
+        // No limit: exactly as in 0.1.2. The caller's own thread, the driver's own connection and proxy handling, nothing added.
+        if (factory == null && callTimeout.isZero()) return execute(() -> connect(null), sql, limit);
         long deadline = System.nanoTime() + callTimeout.toNanos();
         try {
             if (!SLOTS.tryAcquire(callTimeout.toNanos(), TimeUnit.NANOSECONDS)) {
@@ -101,12 +103,12 @@ public class SnowflakeMetadataClient {
         }
         CallGate gate;
         try {
-            gate = factory == null ? CallGate.open() : null;
+            gate = factory == null ? CallGate.open(CallGate.Target.of(cfg.jdbcUrl())) : null;
         } catch (IOException e) {
             SLOTS.release();
             throw new MetadataException(MetadataException.Kind.CONNECTIVITY, "Could not open a local port for the Snowflake call");
         }
-        ConnectionFactory opener = gate == null ? factory : () -> connect(gate.port());
+        ConnectionFactory opener = gate == null ? factory : () -> connect(gate);
         FutureTask<String> call = new FutureTask<>(() -> {
             boolean endedWell = false;
             try {
@@ -144,6 +146,9 @@ public class SnowflakeMetadataClient {
             Thread.currentThread().interrupt();
             throw new MetadataException(MetadataException.Kind.CONNECTIVITY, "Snowflake call was interrupted");
         } catch (ExecutionException e) {
+            if (gate != null && gate.companyProxyRefusedLogin()) {
+                throw new MetadataException(MetadataException.Kind.CONNECTIVITY, "Your HTTP proxy asked for a login that the connector could not give (with the time limit on, only Basic proxy logins are supported). Set timeoutSeconds to 0 on the connection to connect as in 0.1.2");
+            }
             if (e.getCause() instanceof RuntimeException) throw (RuntimeException) e.getCause();
             if (e.getCause() instanceof Error) throw (Error) e.getCause();
             throw new MetadataException(MetadataException.Kind.SQL, "Snowflake call failed: " + e.getCause().getClass().getSimpleName());
@@ -185,20 +190,24 @@ public class SnowflakeMetadataClient {
         return o.toString();
     }
 
-    private Connection connect(int gatePort) throws SQLException {
+    private Connection connect(CallGate gate) throws SQLException {
         Properties p = new Properties();
         p.put("user", cfg.user());
         p.put("application", "GreenDolphinMuleShowDesc");
-        p.put("useProxy", "true");
-        p.put("proxyProtocol", "http");
-        p.put("proxyHost", "127.0.0.1");
-        p.put("proxyPort", String.valueOf(gatePort));
-        String seconds = String.valueOf(Math.max(1, callTimeout.toSeconds()));
-        p.put("loginTimeout", seconds);
-        p.put("networkTimeout", seconds);
-        // Few retries, so that the call's thread unwinds within seconds once the gate is closed.
-        p.put("maxHttpRetries", "3");
-        p.put("HTTP_CLIENT_SOCKET_TIMEOUT", String.valueOf(callTimeout.toMillis() + 10_000));
+        if (gate != null) {
+            p.put("useProxy", "true");
+            p.put("proxyProtocol", "http");
+            p.put("proxyHost", "127.0.0.1");
+            p.put("proxyPort", String.valueOf(gate.port()));
+            p.put("proxyUser", CallGate.USER);
+            p.put("proxyPassword", gate.secret());
+            String seconds = String.valueOf(Math.max(1, callTimeout.toSeconds()));
+            p.put("loginTimeout", seconds);
+            p.put("networkTimeout", seconds);
+            // Few retries, so that the call's thread unwinds within seconds once the gate is closed.
+            p.put("maxHttpRetries", "3");
+            p.put("HTTP_CLIENT_SOCKET_TIMEOUT", String.valueOf(callTimeout.toMillis() + 10_000));
+        }
         if (cfg.privateKeyPem() != null && !cfg.privateKeyPem().isBlank()) {
             p.put("privateKey", parsePrivateKey(cfg.privateKeyPem()));
         } else {

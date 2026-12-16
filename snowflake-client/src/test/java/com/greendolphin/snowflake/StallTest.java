@@ -91,8 +91,11 @@ class StallTest {
     }
 
     @Test
-    void aLimitOfZeroIsRefused() {
-        assertThrows(MetadataException.class, () -> client(Duration.ZERO));
+    void aLimitOfZeroConnectsLikeVersion012() throws Exception {
+        mode = Mode.SLOW_OK;
+        assertEquals("[{\"name\":\"a\"},{\"name\":\"b\"}]", client(Duration.ZERO).run("SHOW TABLES", null));
+        String query = paths.stream().filter(p -> p.contains("query-request")).findFirst().orElseThrow();
+        assertTrue(query.startsWith("/"), "the request should arrive directly, not in proxy form: " + query);
     }
 
     @Test
