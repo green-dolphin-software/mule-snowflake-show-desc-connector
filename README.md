@@ -31,10 +31,10 @@ Example:
 
 ## Install
 
-Download `mule-snowflake-show-desc-connector-0.1.2-mule-plugin.jar` and `mule-snowflake-show-desc-connector-0.1.2.pom` from the [latest release](https://github.com/green-dolphin-software/mule-snowflake-show-desc-connector/releases/latest) and put them in your local Maven repository (the client code is packed inside the jar; nothing else from this project is needed):
+Download `mule-snowflake-show-desc-connector-0.1.3-mule-plugin.jar` and `mule-snowflake-show-desc-connector-0.1.3.pom` from the [latest release](https://github.com/green-dolphin-software/mule-snowflake-show-desc-connector/releases/latest) and put them in your local Maven repository (the client code is packed inside the jar; nothing else from this project is needed):
 
 ```
-mvn install:install-file -Dfile=mule-snowflake-show-desc-connector-0.1.2-mule-plugin.jar -DpomFile=mule-snowflake-show-desc-connector-0.1.2.pom -Dclassifier=mule-plugin -Dpackaging=jar
+mvn install:install-file -Dfile=mule-snowflake-show-desc-connector-0.1.3-mule-plugin.jar -DpomFile=mule-snowflake-show-desc-connector-0.1.3.pom -Dclassifier=mule-plugin -Dpackaging=jar
 ```
 
 Then add it to your Mule app's `pom.xml`:
@@ -43,7 +43,7 @@ Then add it to your Mule app's `pom.xml`:
 <dependency>
   <groupId>ai.greendolphin.connectors</groupId>
   <artifactId>mule-snowflake-show-desc-connector</artifactId>
-  <version>0.1.2</version>
+  <version>0.1.3</version>
   <classifier>mule-plugin</classifier>
 </dependency>
 ```
@@ -63,6 +63,7 @@ Needs JDK 17 and Maven 3.9. The connector's parent is not in Maven Central: add 
 
 ## Changes
 
+- **0.1.3** A reply that stops halfway no longer hangs the call. Each call (login, statement and reading the rows) is limited to 60 seconds and then fails with `SNOWFLAKE-META:CONNECTIVITY`.
 - **0.1.2** The client code is now packed inside the connector jar, so it installs without any other file from this project. MUnit suite extended with chained-statement cases (`SHOW ...; DROP ...` and `SHOW ... ->> DROP ...` are rejected) and a live `DESC`.
 - **0.1.1** Security fix: 0.1.0 let a second statement through when it was chained with Snowflake's `->>` pipe. The check is now an allow-list. Use 0.1.1 or later.
 

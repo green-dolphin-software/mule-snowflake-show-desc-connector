@@ -12,12 +12,17 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Runs one SHOW / DESC / DESCRIBE statement and returns the rows as JSON.
@@ -26,6 +31,9 @@ import java.util.Properties;
 public class SnowflakeMetadataClient {
     private static final ObjectMapper JSON = new ObjectMapper();
     public static final int DEFAULT_MAX_ROWS = 10_000;
+
+    /** Limit for one call: login, statement and reading the rows. Tests shorten it. */
+    Duration callTimeout = Duration.ofSeconds(60);
 
     /** Opens connections; replaced in unit tests. */
     interface ConnectionFactory {
@@ -49,7 +57,30 @@ public class SnowflakeMetadataClient {
     public String run(String statement, Integer maxRows) {
         String sql = StatementGuard.check(statement);
         int limit = maxRows == null ? DEFAULT_MAX_ROWS : Math.max(1, maxRows);
+        // A reply that stops halfway can block the JDBC driver, which also retries by itself, so the caller waits here with a deadline.
+        FutureTask<String> call = new FutureTask<>(() -> execute(sql, limit));
+        Thread worker = new Thread(call, "snowflake-show-desc-call");
+        worker.setDaemon(true);
+        worker.start();
+        try {
+            return call.get(callTimeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            call.cancel(true);
+            throw new MetadataException(MetadataException.Kind.CONNECTIVITY, "Snowflake did not finish answering within " + callTimeout.toSeconds() + " seconds");
+        } catch (InterruptedException e) {
+            call.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new MetadataException(MetadataException.Kind.CONNECTIVITY, "Snowflake call was interrupted");
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof RuntimeException) throw (RuntimeException) e.getCause();
+            if (e.getCause() instanceof Error) throw (Error) e.getCause();
+            throw new MetadataException(MetadataException.Kind.SQL, "Snowflake call failed: " + e.getCause().getClass().getSimpleName());
+        }
+    }
+
+    private String execute(String sql, int limit) {
         try (Connection c = factory.open(); Statement st = c.createStatement()) {
+            st.setQueryTimeout((int) Math.max(1, callTimeout.toSeconds()));
             st.setMaxRows(limit);
             boolean hasResultSet = st.execute(sql);
             List<Map<String, Object>> rows = new ArrayList<>();
@@ -81,6 +112,12 @@ public class SnowflakeMetadataClient {
         Properties p = new Properties();
         p.put("user", cfg.user());
         p.put("application", "GreenDolphinMuleShowDesc");
+        // So that the driver also gives up, and does not keep retrying in the background after the caller got its error.
+        String seconds = String.valueOf(Math.max(1, callTimeout.toSeconds()));
+        p.put("loginTimeout", seconds);
+        p.put("networkTimeout", seconds);
+        p.put("HTTP_CLIENT_SOCKET_TIMEOUT", String.valueOf(callTimeout.toMillis()));
+        p.put("maxHttpRetries", "1");
         if (cfg.privateKeyPem() != null && !cfg.privateKeyPem().isBlank()) {
             p.put("privateKey", parsePrivateKey(cfg.privateKeyPem()));
         } else {
