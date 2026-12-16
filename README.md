@@ -17,7 +17,7 @@ Each operation is limited to 60 seconds. When the limit is reached it fails with
 
 If you reach Snowflake through an HTTP proxy, keep your settings as they are. The connector uses the same JVM settings as the driver did in 0.1.2: `http.useProxy` with `http.proxyHost` and `http.proxyPort` (and `http.proxyUser`, `http.proxyPassword` if the proxy wants a login, or the `https.` variants), `http.nonProxyHosts`, or the standard `https.proxyHost` and `https.proxyPort`.
 
-With the time limit on, a proxy login must be Basic. If your proxy needs something else (Digest, NTLM, Kerberos), or anything else about your network does not work with the limit on, set `timeoutSeconds="0"`: the connector then connects exactly as 0.1.2 did, with none of the above. Without the limit, a Snowflake reply that stops partway can hang the call.
+With the time limit on, the connector gives a proxy a Basic login itself. If the proxy offers only Digest, NTLM or Negotiate, that call is handed to the driver to connect as in 0.1.2: it still returns by the time limit, but a stalled connection is not cut off behind it. If anything else about your network does not work with the limit on, set `timeoutSeconds="0"`: the connector then connects exactly as 0.1.2 did, with none of the above. Without the limit, a Snowflake reply that stops partway can hang the call.
 
 ## Why
 
@@ -80,7 +80,7 @@ Needs JDK 17 and Maven 3.9. The connector's parent is not in Maven Central: add 
 
 ## Changes
 
-- **0.1.3** A reply that stops halfway no longer hangs the call. Each operation has a time limit, 60 seconds unless you change it (see Time limit).
+- **0.1.3** A reply that stops halfway no longer hangs the call. Each operation has a time limit, 60 seconds unless you change it (see Time limit). Security fix: the `account` value is now checked; in 0.1.2 and earlier a crafted value could send the sign-in, including a password, to another server.
 - **0.1.2** The client code is now packed inside the connector jar, so it installs without any other file from this project. MUnit suite extended with chained-statement cases (`SHOW ...; DROP ...` and `SHOW ... ->> DROP ...` are rejected) and a live `DESC`.
 - **0.1.1** Security fix: 0.1.0 let a second statement through when it was chained with Snowflake's `->>` pipe. The check is now an allow-list. Use 0.1.1 or later.
 

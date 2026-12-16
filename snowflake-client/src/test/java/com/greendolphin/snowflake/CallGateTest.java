@@ -140,6 +140,59 @@ class CallGateTest {
     }
 
     @Test
+    void anAccountWithAnUnderscoreIsAllowedInBothSpellings() {
+        CallGate.Target t = CallGate.Target.of(SnowflakeConfig.urlForAccount("MY_ORG-acct1"));
+        assertTrue(t.allowsTunnel("my_org-acct1.snowflakecomputing.com", 443));
+        assertTrue(t.allowsTunnel("my-org-acct1.snowflakecomputing.com", 443));
+        assertFalse(t.allowsTunnel("my-org-acct2.snowflakecomputing.com", 443));
+    }
+
+    @Test
+    void onlyOneRequestGoesThroughAPlainConnection() throws Exception {
+        upstream = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+        Thread t = new Thread(() -> {
+            try (Socket s = upstream.accept()) {
+                s.setSoTimeout(1500);
+                InputStream in = s.getInputStream();
+                String h = head(in);
+                synchronized (received) {
+                    received.writeBytes(h.getBytes(StandardCharsets.US_ASCII));
+                }
+                s.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".getBytes(StandardCharsets.US_ASCII));
+                s.getOutputStream().flush();
+                int c;
+                while ((c = in.read()) >= 0) {
+                    synchronized (received) {
+                        received.write(c);
+                    }
+                }
+            } catch (IOException e) {
+                // idle
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+        gate = CallGate.open(new CallGate.Target("127.0.0.1", upstream.getLocalPort(), true));
+        String base = "http://127.0.0.1:" + upstream.getLocalPort();
+        try (Socket s = new Socket("127.0.0.1", gate.port())) {
+            s.setSoTimeout(5000);
+            s.getOutputStream().write(("GET " + base + "/first HTTP/1.1\r\n" + auth(gate.secret()) + "\r\nGET http://example.com/second HTTP/1.1\r\n" + auth(gate.secret()) + "\r\n").getBytes(StandardCharsets.US_ASCII));
+            try {
+                s.getInputStream().readAllBytes();
+            } catch (IOException resetIsFine) {
+                // closed by the gate
+            }
+        }
+        t.join(4000);
+        synchronized (received) {
+            String got = received.toString(StandardCharsets.US_ASCII);
+            assertTrue(got.contains("/first"), got);
+            assertFalse(got.contains("/second"), got);
+            assertFalse(got.contains(gate.secret()) || got.contains("Proxy-Authorization"), "the gate's secret left the machine");
+        }
+    }
+
+    @Test
     void theAllowList() {
         CallGate.Target t = CallGate.Target.of("jdbc:snowflake://myorg-acct.snowflakecomputing.com");
         assertEquals(new CallGate.Target("myorg-acct.snowflakecomputing.com", 443, false), t);
@@ -296,7 +349,9 @@ class CallGateTest {
     void nonProxyHostsAndNoProxyGoDirect() {
         Map<String, String> base = Map.of("http.useProxy", "true", "http.proxyHost", "p.corp", "http.proxyPort", "3128", "http.nonProxyHosts", "localhost|*.snowflakecomputing.com");
         assertNull(resolve(base, Map.of(), null));
-        assertNull(resolve(Map.of("http.useProxy", "true", "http.proxyHost", "p.corp", "http.proxyPort", "3128"), Map.of("NO_PROXY", "intranet,.snowflakecomputing.com"), null));
+        assertNull(resolve(Map.of("http.useProxy", "true", "http.proxyHost", "p.corp", "http.proxyPort", "3128"), Map.of("NO_PROXY", "intranet|*.SnowflakeComputing.com"), null));
+        // As in the driver: a comma does not separate patterns and a leading dot is not a wildcard, so these still use the proxy.
+        assertNotNull(resolve(Map.of("http.useProxy", "true", "http.proxyHost", "p.corp", "http.proxyPort", "3128"), Map.of("NO_PROXY", "intranet,.snowflakecomputing.com"), null));
         assertNotNull(resolve(Map.of("http.useProxy", "true", "http.proxyHost", "p.corp", "http.proxyPort", "3128", "http.nonProxyHosts", "*.example.com"), Map.of(), null));
     }
 

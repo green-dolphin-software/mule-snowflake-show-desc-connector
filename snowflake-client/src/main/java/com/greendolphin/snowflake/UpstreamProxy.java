@@ -8,7 +8,6 @@ import java.net.ProxySelector;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
-import java.util.Locale;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
@@ -40,7 +39,10 @@ record UpstreamProxy(String host, int port, String user, String password, boolea
             String protocol = set(prop.apply("http.proxyProtocol")) ? prop.apply("http.proxyProtocol") : https && !http ? "https" : "http";
             String p = protocol.equals("https") && https ? "https" : protocol.equals("http") && http ? "http" : null;
             if (p != null) {
-                if (bypassed(targetHost, prop.apply("http.nonProxyHosts")) || bypassed(targetHost, env.apply("NO_PROXY"))) return null;
+                // Joined as the driver joins them.
+                String skip = set(prop.apply("http.nonProxyHosts")) ? prop.apply("http.nonProxyHosts") : "";
+                if (set(env.apply("NO_PROXY"))) skip += (skip.isEmpty() ? "" : "|") + env.apply("NO_PROXY");
+                if (bypassed(targetHost, skip)) return null;
                 return new UpstreamProxy(prop.apply(p + ".proxyHost"), Integer.parseInt(prop.apply(p + ".proxyPort").trim()),
                         prop.apply(p + ".proxyUser"), prop.apply(p + ".proxyPassword"), p.equals("https"));
             }
@@ -67,17 +69,14 @@ record UpstreamProxy(String host, int port, String user, String password, boolea
         return v != null && !v.isEmpty();
     }
 
+    /** The driver's own rule: patterns separated by |, * matches anything, case does not matter, nothing else is special. */
     static boolean bypassed(String host, String patterns) {
         if (!set(patterns)) return false;
-        String h = host.toLowerCase(Locale.ROOT);
-        for (String raw : patterns.toLowerCase(Locale.ROOT).split("[|,]")) {
-            String p = raw.trim();
-            if (p.isEmpty()) continue;
-            if (p.startsWith(".")) p = "*" + p;
+        for (String raw : patterns.split("\\|")) {
             StringBuilder regex = new StringBuilder();
-            for (String part : p.split("\\*", -1)) regex.append(regex.length() == 0 ? "" : ".*").append(part.isEmpty() ? "" : Pattern.quote(part));
-            if (p.startsWith("*")) regex.insert(0, ".*");
-            if (h.matches(regex.toString())) return true;
+            String[] parts = raw.trim().split("\\*", -1);
+            for (int i = 0; i < parts.length; i++) regex.append(i == 0 ? "" : ".*").append(Pattern.quote(parts[i]));
+            if (Pattern.compile(regex.toString(), Pattern.CASE_INSENSITIVE).matcher(host).matches()) return true;
         }
         return false;
     }

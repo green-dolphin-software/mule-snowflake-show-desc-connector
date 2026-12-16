@@ -29,7 +29,7 @@ class StallTest {
     private static final String LOGIN_OK = "{\"success\":true,\"data\":{\"token\":\"t\",\"masterToken\":\"m\",\"validityInSeconds\":3600,"
             + "\"masterValidityInSeconds\":14400,\"parameters\":[{\"name\":\"AUTOCOMMIT\",\"value\":true}],\"sessionId\":1,\"sessionInfo\":{}}}";
 
-    enum Mode { STALL_LOGIN, STALL_QUERY, STALL_ROWS, DRIP, SLOW_OK }
+    enum Mode { STALL_LOGIN, STALL_QUERY, STALL_ROWS, DRIP, SLOW_OK, OK, SQL_ERROR }
 
     private volatile Mode mode;
     private ServerSocket server;
@@ -144,13 +144,78 @@ class StallTest {
     }
 
     @Test
+    void callsInARowAreNotSlowedDownByTheCallBefore() throws Exception {
+        mode = Mode.OK;
+        SnowflakeMetadataClient c = client(Duration.ofSeconds(30));
+        c.run("SHOW TABLES", null);
+        long[] ms = new long[8];
+        for (int i = 0; i < ms.length; i++) {
+            long t0 = System.nanoTime();
+            assertEquals("[{\"name\":\"a\"},{\"name\":\"b\"}]", c.run("SHOW TABLES", null));
+            ms[i] = (System.nanoTime() - t0) / 1_000_000;
+        }
+        System.out.println("calls in a row, ms: " + java.util.Arrays.toString(ms));
+        java.util.Arrays.sort(ms);
+        assertTrue(ms[ms.length / 2] < 700, "median call took " + ms[ms.length / 2] + " ms");
+    }
+
+    @Test
+    void failedCallsLeaveNoDriverThreadsBehind() throws Exception {
+        mode = Mode.SQL_ERROR;
+        SnowflakeMetadataClient c = client(Duration.ofSeconds(20));
+        for (int i = 0; i < 300; i++) {
+            MetadataException e = assertThrows(MetadataException.class, () -> c.run("DESC TABLE missing", null));
+            assertEquals(MetadataException.Kind.SQL, e.kind(), e.getMessage());
+        }
+        assertEvictorsGone("300 failed DESC calls");
+    }
+
+    @Test
+    void timedOutCallsLeaveNoDriverThreadsBehind() throws Exception {
+        mode = Mode.STALL_QUERY;
+        SnowflakeMetadataClient c = client(Duration.ofSeconds(2));
+        for (int i = 0; i < 12; i++) assertThrows(MetadataException.class, () -> c.run("SHOW TABLES", null));
+        assertNothingLeft();
+        assertEvictorsGone("12 timed out calls");
+    }
+
+    private void assertEvictorsGone(String after) throws InterruptedException {
+        long end = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        long n;
+        do {
+            n = Thread.getAllStackTraces().keySet().stream().filter(t -> t.isAlive() && t.getName().contains("Connection evictor")).count();
+            if (n <= 2) break;
+            Thread.sleep(300);
+        } while (System.nanoTime() < end);
+        System.out.println("driver evictor threads after " + after + ": " + n);
+        assertTrue(n <= 2, "driver evictor threads left after " + after + ": " + n);
+    }
+
+    @Test
+    void aServerThatIsNotThereIsConnectivity() throws Exception {
+        int dead;
+        try (ServerSocket s = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            dead = s.getLocalPort();
+        }
+        SnowflakeMetadataClient c = new SnowflakeMetadataClient(new SnowflakeConfig("jdbc:snowflake://127.0.0.1:" + dead + "/?ssl=off&account=test",
+                "u", "p", null, null, null, null, null), Duration.ofSeconds(25));
+        MetadataException e = assertThrows(MetadataException.class, () -> c.run("SHOW TABLES", null));
+        assertEquals(MetadataException.Kind.CONNECTIVITY, e.kind(), e.getMessage());
+    }
+
+    @Test
     void anAccountThatCouldChangeTheUrlIsRefused() {
-        for (String bad : new String[]{null, "", " ", "evil.example/", "evil.example/?x=", "a?b", "a&useProxy=false", "a#b", "user@evil.example", "evil.example:8080", "a b", "a\nb", "a%2fb"}) {
+        for (String bad : new String[]{null, "", " ", "evil.example/", "evil.example/?x=", "a?b", "a&useProxy=false", "a#b", "user@evil.example", "evil.example:8080", "a b", "a\nb", "a%2fb", "evil.com\\x", "a/b", "a//b", "@", "#", "?", "acct:443", "acct@evil.com", "acct#.evil.com", "acct?.evil.com", "evil.com/acct", "evil.com\t", " acct", "acct ", "acct.", ".acct", "a..b", "\u00e9vil", "acct\u3002evil\u3002com", "acct\u0000"}) {
             MetadataException e = assertThrows(MetadataException.class, () -> SnowflakeConfig.urlForAccount(bad), String.valueOf(bad));
             assertEquals(MetadataException.Kind.REJECTED, e.kind());
         }
         for (String good : new String[]{"MYORG-MYACCOUNT", "xy12345.eu-central-1", "xy12345.us-east-2.aws", "my_org-acct1"}) {
             assertEquals("jdbc:snowflake://" + good.toLowerCase() + ".snowflakecomputing.com", SnowflakeConfig.urlForAccount(good));
+        }
+        // Another domain given as the account stays a subdomain of snowflakecomputing.com.
+        for (String domain : new String[]{"evil.com", "evil.example.org", "snowflakecomputing.com.evil.net", "localhost", "169.254.169.254"}) {
+            assertEquals("jdbc:snowflake://" + domain + ".snowflakecomputing.com", SnowflakeConfig.urlForAccount(domain));
+            assertFalse(CallGate.Target.of(SnowflakeConfig.urlForAccount(domain)).allowsTunnel(domain, 443), domain);
         }
         MetadataException e = assertThrows(MetadataException.class, () -> SnowflakeMetadataClient.refusing("bad account").run("SHOW TABLES", null));
         assertEquals(MetadataException.Kind.REJECTED, e.kind());
@@ -248,7 +313,9 @@ class StallTest {
                     }
                 }
                 String body = login ? LOGIN_OK : "{\"success\":true}";
-                if (query) {
+                if (query && mode == Mode.SQL_ERROR) {
+                    body = "{\"success\":false,\"code\":\"002003\",\"message\":\"no\",\"data\":{\"sqlState\":\"42S02\",\"errorCode\":\"002003\",\"queryId\":\"q\"}}";
+                } else if (query) {
                     if (mode == Mode.SLOW_OK) Thread.sleep(12_000);
                     String chunks = mode == Mode.STALL_ROWS
                             ? ",\"total\":4,\"qrmk\":\"k\",\"chunkHeaders\":{},\"chunks\":[{\"url\":\"http://127.0.0.1:" + server.getLocalPort() + "/chunk\",\"rowCount\":2,\"uncompressedSize\":20}]"

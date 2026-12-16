@@ -110,13 +110,13 @@ public class SnowflakeMetadataClient {
         }
         ConnectionFactory opener = gate == null ? factory : () -> connect(gate);
         FutureTask<String> call = new FutureTask<>(() -> {
-            boolean endedWell = false;
             try {
-                String rows = execute(opener, sql, limit);
-                endedWell = true;
-                return rows;
-            } finally {
-                if (gate != null) gate.release(endedWell);
+                return execute(opener, sql, limit);
+            } catch (MetadataException e) {
+                if (gate == null || !gate.companyProxyWantsAnotherLogin() || Thread.currentThread().isInterrupted()) throw e;
+                // The company proxy wants Digest, NTLM or similar, which only the driver can do. Nothing has reached
+                // Snowflake yet, so connect as in 0.1.2. The caller still gets an answer by the time limit.
+                return execute(() -> connect(null), sql, limit);
             }
         });
         // The slot is released by the thread itself, also when the task was cancelled before it began.
@@ -124,7 +124,7 @@ public class SnowflakeMetadataClient {
             try {
                 call.run();
             } finally {
-                if (gate != null) gate.close();
+                if (gate != null) gate.release();
                 SLOTS.release();
             }
         }, CallGate.THREAD_PREFIX + "call");
@@ -132,7 +132,7 @@ public class SnowflakeMetadataClient {
         try {
             worker.start();
         } catch (RuntimeException | Error e) {
-            if (gate != null) gate.close();
+            if (gate != null) gate.release();
             SLOTS.release();
             throw e;
         }
@@ -237,6 +237,8 @@ public class SnowflakeMetadataClient {
         String state = e.getSQLState() == null ? "" : e.getSQLState();
         // Messages carry only the Snowflake error code, never the server text.
         String msg = "Snowflake error code " + e.getErrorCode() + " (SQLSTATE " + state + ")";
+        // 200015: the driver could not get an HTTP answer at all.
+        if (e.getErrorCode() == 200015) return new MetadataException(MetadataException.Kind.CONNECTIVITY, msg, e);
         if (state.startsWith("08") || e.getErrorCode() == 390100 || e.getErrorCode() == 390144) {
             return new MetadataException(state.startsWith("08") && e.getErrorCode() != 390100
                     ? MetadataException.Kind.CONNECTIVITY : MetadataException.Kind.AUTH, msg, e);
