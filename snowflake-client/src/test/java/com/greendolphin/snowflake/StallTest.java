@@ -1,72 +1,191 @@
 package com.greendolphin.snowflake;
 
-import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.net.InetSocketAddress;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** The real JDBC driver against a local server that sends headers and then stops in the body. Nothing talks to Snowflake. */
+/**
+ * The real JDBC driver against a local server that stops answering, drips, or answers slowly. Nothing talks to Snowflake.
+ * Every failing case also checks that no connection and no thread of the call is left and that nothing was sent again.
+ */
 class StallTest {
     private static final String LOGIN_OK = "{\"success\":true,\"data\":{\"token\":\"t\",\"masterToken\":\"m\",\"validityInSeconds\":3600,"
             + "\"masterValidityInSeconds\":14400,\"parameters\":[{\"name\":\"AUTOCOMMIT\",\"value\":true}],\"sessionId\":1,\"sessionInfo\":{}}}";
 
+    enum Mode { STALL_LOGIN, STALL_QUERY, STALL_ROWS, DRIP, SLOW_OK }
+
+    private volatile Mode mode;
+    private ServerSocket server;
+    private final Set<Socket> open = ConcurrentHashMap.newKeySet();
+    private final List<String> paths = new CopyOnWriteArrayList<>();
+
+    @BeforeEach
+    void start() throws IOException {
+        server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+        Thread t = new Thread(() -> {
+            while (!server.isClosed()) {
+                try {
+                    Socket s = server.accept();
+                    open.add(s);
+                    Thread h = new Thread(() -> serve(s));
+                    h.setDaemon(true);
+                    h.start();
+                } catch (IOException e) {
+                    return;
+                }
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+    }
+
+    @AfterEach
+    void stop() throws IOException {
+        server.close();
+        for (Socket s : open) s.close();
+    }
+
     @Test
     void aLoginReplyThatStallsTimesOut() throws Exception {
-        check("login-request");
+        failsCleanly(Mode.STALL_LOGIN, "login-request");
     }
 
     @Test
-    void aQueryReplyThatStallsTimesOut() throws Exception {
-        check("query-request");
+    void aQueryReplyThatStallsTimesOutAndIsNotSentAgain() throws Exception {
+        failsCleanly(Mode.STALL_QUERY, "query-request");
     }
 
-    private void check(String stallOn) throws Exception {
-        CountDownLatch release = new CountDownLatch(1);
-        AtomicInteger stalledRequests = new AtomicInteger();
-        ExecutorService pool = Executors.newCachedThreadPool();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.setExecutor(pool);
-        server.createContext("/", ex -> {
-            ex.getRequestBody().readAllBytes();
-            boolean stall = ex.getRequestURI().getPath().contains(stallOn);
-            byte[] ok = (ex.getRequestURI().getPath().contains("login-request") ? LOGIN_OK : "{\"success\":true}").getBytes(StandardCharsets.UTF_8);
-            ex.getResponseHeaders().add("Content-Type", "application/json");
-            ex.sendResponseHeaders(200, stall ? 1000 : ok.length);
-            if (stall) {
-                stalledRequests.incrementAndGet();
-                ex.getResponseBody().write('{');
-                ex.getResponseBody().flush();
-                try {
-                    release.await();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+    @Test
+    void aStallBetweenRowsTimesOut() throws Exception {
+        failsCleanly(Mode.STALL_ROWS, "/chunk");
+    }
+
+    @Test
+    void aReplyThatDripsSlowlyTimesOut() throws Exception {
+        failsCleanly(Mode.DRIP, "query-request");
+    }
+
+    @Test
+    void aSlowQueryInsideTheLimitSucceeds() throws Exception {
+        mode = Mode.SLOW_OK;
+        String out = client(Duration.ofSeconds(40)).run("SHOW TABLES", null);
+        assertEquals("[{\"name\":\"a\"},{\"name\":\"b\"}]", out);
+        assertNothingLeft();
+    }
+
+    @Test
+    void aLimitOfZeroIsRefused() {
+        assertThrows(MetadataException.class, () -> client(Duration.ZERO));
+    }
+
+    private SnowflakeMetadataClient client(Duration limit) {
+        return new SnowflakeMetadataClient(new SnowflakeConfig("jdbc:snowflake://127.0.0.1:" + server.getLocalPort() + "/?ssl=off&account=test",
+                "u", "p", null, null, null, null, null), limit);
+    }
+
+    private void failsCleanly(Mode m, String stalledPath) throws Exception {
+        mode = m;
+        SnowflakeMetadataClient c = client(Duration.ofSeconds(8));
+        long t0 = System.nanoTime();
+        MetadataException e = assertTimeoutPreemptively(Duration.ofSeconds(40), () ->
+                assertThrows(MetadataException.class, () -> c.run("SHOW TABLES", null)));
+        long seconds = (System.nanoTime() - t0) / 1_000_000_000L;
+        assertEquals(MetadataException.Kind.CONNECTIVITY, e.kind(), e.getMessage());
+        assertTrue(e.getMessage().contains("within 8 seconds"), e.getMessage());
+        assertTrue(seconds >= 7 && seconds < 14, "ended after " + seconds + " s");
+        assertEquals(1, count(stalledPath), "requests to the stalled endpoint: " + paths);
+        assertNothingLeft();
+        int after = paths.size();
+        Thread.sleep(5000);
+        assertEquals(after, paths.size(), "requests arrived after the limit: " + paths);
+    }
+
+    private long count(String part) {
+        return paths.stream().filter(p -> p.contains(part)).count();
+    }
+
+    private void assertNothingLeft() throws InterruptedException {
+        long end = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+        List<String> threads;
+        do {
+            threads = Thread.getAllStackTraces().keySet().stream().filter(Thread::isAlive)
+                    .map(Thread::getName).filter(n -> n.startsWith("snowflake-show-desc-")).toList();
+            if (threads.isEmpty() && open.isEmpty()) return;
+            Thread.sleep(200);
+        } while (System.nanoTime() < end);
+        fail("left behind: threads " + threads + ", open connections " + open.size());
+    }
+
+    private void serve(Socket s) {
+        try (s) {
+            InputStream in = s.getInputStream();
+            OutputStream out = s.getOutputStream();
+            while (true) {
+                ByteArrayOutputStream head = new ByteArrayOutputStream();
+                int matched = 0;
+                while (matched < 4) {
+                    int c = in.read();
+                    if (c < 0) return;
+                    head.write(c);
+                    matched = c == "\r\n\r\n".charAt(matched) ? matched + 1 : c == '\r' ? 1 : 0;
                 }
-            } else {
-                ex.getResponseBody().write(ok);
+                String h = head.toString(StandardCharsets.ISO_8859_1);
+                for (String line : h.split("\r\n")) {
+                    if (line.toLowerCase(Locale.ROOT).startsWith("content-length:")) in.readNBytes(Integer.parseInt(line.substring(15).trim()));
+                }
+                String path = h.split(" ")[1];
+                paths.add(path);
+                boolean login = path.contains("login-request"), query = path.contains("query-request"), chunk = path.contains("/chunk");
+                if ((mode == Mode.STALL_LOGIN && login) || (mode == Mode.STALL_QUERY && query) || chunk) {
+                    reply(out, 1000, "{");
+                    while (in.read() >= 0) { /* wait for the client to close */ }
+                    return;
+                }
+                if (mode == Mode.DRIP && query) {
+                    reply(out, 100000, "{");
+                    while (true) {
+                        Thread.sleep(300);
+                        out.write(' ');
+                        out.flush();
+                    }
+                }
+                String body = login ? LOGIN_OK : "{\"success\":true}";
+                if (query) {
+                    if (mode == Mode.SLOW_OK) Thread.sleep(12_000);
+                    String chunks = mode == Mode.STALL_ROWS
+                            ? ",\"total\":4,\"qrmk\":\"k\",\"chunkHeaders\":{},\"chunks\":[{\"url\":\"http://127.0.0.1:" + server.getLocalPort() + "/chunk\",\"rowCount\":2,\"uncompressedSize\":20}]"
+                            : ",\"total\":2";
+                    body = "{\"success\":true,\"data\":{\"queryId\":\"q1\",\"rowtype\":[{\"name\":\"name\",\"type\":\"text\",\"nullable\":true,\"length\":10,\"byteLength\":40}],"
+                            + "\"rowset\":[[\"a\"],[\"b\"]],\"returned\":2,\"parameters\":[{\"name\":\"CLIENT_PREFETCH_THREADS\",\"value\":1},{\"name\":\"CLIENT_MEMORY_LIMIT\",\"value\":1536},{\"name\":\"CLIENT_RESULT_CHUNK_SIZE\",\"value\":160}],\"queryResultFormat\":\"json\",\"statementTypeId\":4096" + chunks + "}}";
+                }
+                reply(out, body.getBytes(StandardCharsets.UTF_8).length, body);
             }
-            ex.close();
-        });
-        server.start();
-        try {
-            SnowflakeMetadataClient c = new SnowflakeMetadataClient(new SnowflakeConfig(
-                    "jdbc:snowflake://127.0.0.1:" + server.getAddress().getPort() + "/?ssl=off&account=test", "u", "p", null, null, null, null, null));
-            c.callTimeout = Duration.ofSeconds(5);
-            MetadataException e = assertTimeoutPreemptively(Duration.ofSeconds(30), () ->
-                    assertThrows(MetadataException.class, () -> c.run("SHOW TABLES", null)));
-            assertEquals(MetadataException.Kind.CONNECTIVITY, e.kind());
-            assertTrue(stalledRequests.get() > 0, "the driver never reached the stalled reply");
+        } catch (IOException | InterruptedException e) {
+            // the client closed the connection
         } finally {
-            release.countDown();
-            server.stop(0);
-            pool.shutdownNow();
+            open.remove(s);
         }
+    }
+
+    private void reply(OutputStream out, int length, String start) throws IOException {
+        out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + length + "\r\n\r\n" + start).getBytes(StandardCharsets.UTF_8));
+        out.flush();
     }
 }

@@ -7,6 +7,7 @@ import org.mule.sdk.api.annotation.Alias;
 import org.mule.sdk.api.annotation.param.Optional;
 import org.mule.sdk.api.annotation.param.Parameter;
 import org.mule.sdk.api.annotation.param.display.DisplayName;
+import org.mule.sdk.api.annotation.param.display.Summary;
 import org.mule.sdk.api.annotation.semantics.security.Password;
 import org.mule.sdk.api.connectivity.CachedConnectionProvider;
 import org.mule.sdk.api.connectivity.ConnectionValidationResult;
@@ -39,10 +40,16 @@ public class SnowflakeConnectionProvider implements CachedConnectionProvider<Sno
     @Parameter @Optional private String database;
     @Parameter @Optional private String schema;
 
+    @Parameter
+    @Optional(defaultValue = "60")
+    @DisplayName("Time limit (seconds)")
+    @Summary("Limit for one operation, including sign-in and a warehouse that has to start. Raise it for a slow SHOW on a large account.")
+    private int timeoutSeconds;
+
     @Override
     public SnowflakeConnection connect() {
         return new SnowflakeConnection(new SnowflakeMetadataClient(new SnowflakeConfig(
-                SnowflakeConfig.urlForAccount(account), user, password, privateKeyPem, role, warehouse, database, schema)));
+                SnowflakeConfig.urlForAccount(account), user, password, privateKeyPem, role, warehouse, database, schema), java.time.Duration.ofSeconds(timeoutSeconds)));
     }
 
     @Override

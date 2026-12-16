@@ -2,6 +2,14 @@
 
 A free Mule 4 connector module that runs Snowflake `SHOW` and `DESCRIBE` statements and returns the rows as JSON, by Green Dolphin Software.
 
+## Time limit
+
+Each operation is limited to 60 seconds and then fails with `SNOWFLAKE-META:CONNECTIVITY`. Change it with `timeoutSeconds` on the connection, for example `timeoutSeconds="180"` for a slow `SHOW` on a large account.
+
+- The limit covers everything: sign-in, waiting for a warehouse to start (a slow warehouse start counts), the statement, reading the rows and the driver's own retries. When it runs out, the connector closes the call's connections and nothing is sent again.
+- A statement may still finish in Snowflake after the limit. It only reads, so nothing changes there.
+- To be able to stop the driver, the connector routes each call through a short-lived proxy on `127.0.0.1`. TLS to Snowflake stays end to end. An HTTP proxy set for the JVM (`https.proxyHost`) is used; a proxy that needs a username and password is not supported.
+
 ## Why
 
 MuleSoft's Snowflake connector execute operation returns `-2` instead of rows for statements such as `SHOW EXTERNAL TABLES IN DATABASE ...` and `DESC TABLE ...`. This was requested in Salesforce IdeaExchange as ["Show, Desc snowflake statement execution operation in snowflake connector"](https://ideas.salesforce.com/s/idea/a0B8W00000QKxquUAD). This module fills that gap for metadata statements. It is a separate module, not a replacement for MuleSoft's connector: use that one for queries and writes.
@@ -63,7 +71,7 @@ Needs JDK 17 and Maven 3.9. The connector's parent is not in Maven Central: add 
 
 ## Changes
 
-- **0.1.3** A reply that stops halfway no longer hangs the call. Each call (login, statement and reading the rows) is limited to 60 seconds and then fails with `SNOWFLAKE-META:CONNECTIVITY`.
+- **0.1.3** A reply that stops halfway no longer hangs the call. Each operation has a time limit, 60 seconds unless you change it (see Time limit).
 - **0.1.2** The client code is now packed inside the connector jar, so it installs without any other file from this project. MUnit suite extended with chained-statement cases (`SHOW ...; DROP ...` and `SHOW ... ->> DROP ...` are rejected) and a live `DESC`.
 - **0.1.1** Security fix: 0.1.0 let a second statement through when it was chained with Snowflake's `->>` pipe. The check is now an allow-list. Use 0.1.1 or later.
 

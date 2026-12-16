@@ -3,6 +3,7 @@ package com.greendolphin.snowflake;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
 import java.security.KeyFactory;
 import java.security.PrivateKey;
 import java.security.spec.PKCS8EncodedKeySpec;
@@ -32,8 +33,10 @@ public class SnowflakeMetadataClient {
     private static final ObjectMapper JSON = new ObjectMapper();
     public static final int DEFAULT_MAX_ROWS = 10_000;
 
-    /** Limit for one call: login, statement and reading the rows. Tests shorten it. */
-    Duration callTimeout = Duration.ofSeconds(60);
+    public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(60);
+
+    /** Limit for one call: login (including a warehouse start), statement, reading the rows and the driver's retries. */
+    private final Duration callTimeout;
 
     /** Opens connections; replaced in unit tests. */
     interface ConnectionFactory {
@@ -44,31 +47,52 @@ public class SnowflakeMetadataClient {
     private final ConnectionFactory factory;
 
     public SnowflakeMetadataClient(SnowflakeConfig cfg) {
+        this(cfg, DEFAULT_TIMEOUT);
+    }
+
+    public SnowflakeMetadataClient(SnowflakeConfig cfg, Duration callTimeout) {
+        if (callTimeout == null || callTimeout.isZero() || callTimeout.isNegative()) {
+            throw new MetadataException(MetadataException.Kind.REJECTED, "The time limit must be 1 second or more");
+        }
         this.cfg = cfg;
-        this.factory = this::connect;
+        this.factory = null;
+        this.callTimeout = callTimeout;
     }
 
     SnowflakeMetadataClient(ConnectionFactory factory) {
         this.cfg = null;
         this.factory = factory;
+        this.callTimeout = DEFAULT_TIMEOUT;
     }
 
     /** @return JSON array of row objects keyed by column name. */
     public String run(String statement, Integer maxRows) {
         String sql = StatementGuard.check(statement);
         int limit = maxRows == null ? DEFAULT_MAX_ROWS : Math.max(1, maxRows);
-        // A reply that stops halfway can block the JDBC driver, which also retries by itself, so the caller waits here with a deadline.
-        FutureTask<String> call = new FutureTask<>(() -> execute(sql, limit));
-        Thread worker = new Thread(call, "snowflake-show-desc-call");
+        CallGate gate;
+        try {
+            gate = factory == null ? CallGate.open() : null;
+        } catch (IOException e) {
+            throw new MetadataException(MetadataException.Kind.CONNECTIVITY, "Could not open a local port for the Snowflake call");
+        }
+        ConnectionFactory opener = gate == null ? factory : () -> connect(gate.port());
+        FutureTask<String> call = new FutureTask<>(() -> {
+            try {
+                return execute(opener, sql, limit);
+            } finally {
+                if (gate != null) gate.release();
+            }
+        });
+        Thread worker = new Thread(call, CallGate.THREAD_PREFIX + "call");
         worker.setDaemon(true);
         worker.start();
         try {
             return call.get(callTimeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
-            call.cancel(true);
+            stop(call, gate);
             throw new MetadataException(MetadataException.Kind.CONNECTIVITY, "Snowflake did not finish answering within " + callTimeout.toSeconds() + " seconds");
         } catch (InterruptedException e) {
-            call.cancel(true);
+            stop(call, gate);
             Thread.currentThread().interrupt();
             throw new MetadataException(MetadataException.Kind.CONNECTIVITY, "Snowflake call was interrupted");
         } catch (ExecutionException e) {
@@ -78,9 +102,14 @@ public class SnowflakeMetadataClient {
         }
     }
 
-    private String execute(String sql, int limit) {
-        try (Connection c = factory.open(); Statement st = c.createStatement()) {
-            st.setQueryTimeout((int) Math.max(1, callTimeout.toSeconds()));
+    /** Cuts the driver off first, so that nothing it does while unwinding (a retry, for example) can reach Snowflake. */
+    private static void stop(FutureTask<String> call, CallGate gate) {
+        if (gate != null) gate.close();
+        call.cancel(true);
+    }
+
+    private String execute(ConnectionFactory opener, String sql, int limit) {
+        try (Connection c = opener.open(); Statement st = c.createStatement()) {
             st.setMaxRows(limit);
             boolean hasResultSet = st.execute(sql);
             List<Map<String, Object>> rows = new ArrayList<>();
@@ -108,16 +137,20 @@ public class SnowflakeMetadataClient {
         return o.toString();
     }
 
-    private Connection connect() throws SQLException {
+    private Connection connect(int gatePort) throws SQLException {
         Properties p = new Properties();
         p.put("user", cfg.user());
         p.put("application", "GreenDolphinMuleShowDesc");
-        // So that the driver also gives up, and does not keep retrying in the background after the caller got its error.
+        p.put("useProxy", "true");
+        p.put("proxyProtocol", "http");
+        p.put("proxyHost", "127.0.0.1");
+        p.put("proxyPort", String.valueOf(gatePort));
         String seconds = String.valueOf(Math.max(1, callTimeout.toSeconds()));
         p.put("loginTimeout", seconds);
         p.put("networkTimeout", seconds);
-        p.put("HTTP_CLIENT_SOCKET_TIMEOUT", String.valueOf(callTimeout.toMillis()));
-        p.put("maxHttpRetries", "1");
+        // Few retries, so that the call's thread unwinds within seconds once the gate is closed.
+        p.put("maxHttpRetries", "3");
+        p.put("HTTP_CLIENT_SOCKET_TIMEOUT", String.valueOf(callTimeout.toMillis() + 10_000));
         if (cfg.privateKeyPem() != null && !cfg.privateKeyPem().isBlank()) {
             p.put("privateKey", parsePrivateKey(cfg.privateKeyPem()));
         } else {
