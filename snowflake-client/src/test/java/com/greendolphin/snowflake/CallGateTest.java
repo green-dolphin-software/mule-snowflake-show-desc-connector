@@ -320,6 +320,10 @@ class CallGateTest {
 
     /** Runs {@code calls} tunnels of one call through a fake company proxy and returns the logins it was sent. */
     private List<String> loginsSeen(String challenge, String accepted, int calls) throws Exception {
+        return loginsSeen(challenge, accepted, calls, "CONNECT acct.snowflakecomputing.com:443 HTTP/1.1");
+    }
+
+    private List<String> loginsSeen(String challenge, String accepted, int calls, String requestLine) throws Exception {
         List<String> logins = new java.util.concurrent.CopyOnWriteArrayList<>();
         upstream = new ServerSocket(0, 100, InetAddress.getByName("127.0.0.1"));
         Thread t = new Thread(() -> {
@@ -347,7 +351,7 @@ class CallGateTest {
             for (int i = 0; i < calls; i++) {
                 try (Socket s = new Socket("127.0.0.1", gate.port())) {
                     s.setSoTimeout(5000);
-                    s.getOutputStream().write(("CONNECT acct.snowflakecomputing.com:443 HTTP/1.1\r\n" + auth(gate.secret()) + "\r\n").getBytes(StandardCharsets.US_ASCII));
+                    s.getOutputStream().write((requestLine + "\r\n" + auth(gate.secret()) + "\r\n").getBytes(StandardCharsets.US_ASCII));
                     String answer = head(s.getInputStream());
                     if (i == 0) tunnelOpened = answer.startsWith("HTTP/1.1 200");
                 } catch (IOException closedByTheGate) {
@@ -364,6 +368,25 @@ class CallGateTest {
     }
 
     private boolean tunnelOpened;
+
+    private static final String CERT_CHECK = "GET http://ocsp.digicert.com/ HTTP/1.1";
+
+    @Test
+    void certificateChecksDoNotRepeatAWrongProxyPassword() throws Exception {
+        assertEquals(1, loginsSeen("Basic realm=\"corp\"", "Basic something-else", 16, CERT_CHECK).size());
+        assertTrue(gate.companyProxyRefusedLogin());
+    }
+
+    @Test
+    void certificateChecksGoThroughWithTheRightProxyPassword() throws Exception {
+        assertEquals(1, loginsSeen("Basic realm=\"corp\"", "Basic Ym9iOnB3", 1, CERT_CHECK).size());
+        assertTrue(tunnelOpened);
+    }
+
+    @Test
+    void certificateChecksDoNotSendBasicToADigestOnlyProxy() throws Exception {
+        assertEquals(List.of(), loginsSeen("Digest realm=\"corp\", nonce=\"n\"", "never", 16, CERT_CHECK));
+    }
 
     @Test
     void aWrongProxyPasswordIsTriedOnce() throws Exception {

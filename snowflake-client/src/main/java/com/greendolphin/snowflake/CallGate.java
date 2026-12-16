@@ -213,6 +213,10 @@ final class CallGate implements Closeable {
             if (seen != null) seen.add(host);
             UpstreamProxy via = UpstreamProxy.forTarget(host, port);
             if (proxyDenied) return;
+            if (!tunnel && via != null) {
+                plainThroughProxy(head, in, back, client, via, host, port);
+                return;
+            }
             upstream = tunnel && via != null ? openTunnelThrough(via, host, port) : dial(via, host, port);
             if (tunnel) {
                 back.write("HTTP/1.1 200 Connection established\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
@@ -229,7 +233,7 @@ final class CallGate implements Closeable {
                     drop(up);
                     drop(client);
                 });
-                forwardPlain(head, in, back, up, via, host, port);
+                forwardPlain(head, in, back, up, host, port);
                 return;
             }
             Socket up = upstream;
@@ -251,7 +255,7 @@ final class CallGate implements Closeable {
      * Plain HTTP (revocation checks) is forwarded request by request: every request on the connection must carry the secret
      * and go to the host that was checked, and the secret is taken out before the request leaves this machine.
      */
-    private void forwardPlain(String head, InputStream in, OutputStream back, Socket upstream, UpstreamProxy via, String host, int port) throws IOException {
+    private void forwardPlain(String head, InputStream in, OutputStream back, Socket upstream, String host, int port) throws IOException {
         OutputStream out = upstream.getOutputStream();
         while (true) {
             // The driver does not send the secret up front on a connection it reuses; it is asked for it like the first time.
@@ -265,7 +269,6 @@ final class CallGate implements Closeable {
             Authority asked = line.length > 1 && line[1].regionMatches(true, 0, "http://", 0, 7) ? Authority.parse(line[1].substring(7).split("[/?]", 2)[0], 80) : null;
             if (!new Authority(host, port).equals(asked) || head.matches("(?is).*\r\nTransfer-Encoding:.*")) return;
             String clean = head.replaceAll("(?im)^Proxy-Authorization:[^\r\n]*\r\n", "");
-            if (via != null) clean = clean.replaceFirst("\r\n", "\r\n" + java.util.regex.Matcher.quoteReplacement(via.authorizationHeader()));
             out.write(clean.getBytes(StandardCharsets.ISO_8859_1));
             for (long left = contentLength(head); left > 0; ) {
                 byte[] part = in.readNBytes((int) Math.min(left, 16_384));
@@ -342,29 +345,81 @@ final class CallGate implements Closeable {
     private Socket openTunnelThrough(UpstreamProxy via, String host, int port) throws IOException {
         Socket proxy = dial(via, host, port);
         String answer = connectThrough(proxy, host, port, "");
-        if (status(answer).equals("200")) return proxy;
-        drop(proxy);
-        if (!status(answer).equals("407")) throw new IOException("the proxy did not open the tunnel");
-        synchronized (proxyLogin) {
-            if (proxyDenied) throw new IOException("the proxy did not accept the login");
-            boolean basic = answer.matches("(?is).*\r\nProxy-Authenticate:[^\r\n]*Basic.*");
-            if (!basic && answer.matches("(?is).*\r\nProxy-Authenticate:\\s*(Digest|NTLM|Negotiate).*")) {
-                proxyWantsAnotherLogin = true;
-                proxyDenied = true;
-                throw new IOException("the proxy wants another kind of login");
-            }
-            String login = via.authorizationHeader();
-            if (!login.isEmpty()) {
+        if (status(answer).equals("407")) {
+            drop(proxy);
+            synchronized (proxyLogin) {
+                String login = loginFor(answer, via);
                 proxy = dial(via, host, port);
                 answer = connectThrough(proxy, host, port, login);
-                if (status(answer).equals("200")) return proxy;
-                drop(proxy);
-                if (!status(answer).equals("407")) throw new IOException("the proxy did not open the tunnel");
+                if (status(answer).equals("407")) throw denied();
             }
-            proxyDenied = true;
-            proxyRefusals.add("407");
-            throw new IOException("the proxy did not accept the login");
         }
+        if (status(answer).equals("200")) return proxy;
+        drop(proxy);
+        throw new IOException("the proxy did not open the tunnel");
+    }
+
+    /** One plain-HTTP request (a certificate check) through the company proxy, with the same rule for the password. */
+    private void plainThroughProxy(String head, InputStream in, OutputStream back, Socket client, UpstreamProxy via, String host, int port) throws IOException {
+        long length = contentLength(head);
+        if (length > 1_000_000 || head.matches("(?is).*\r\nTransfer-Encoding:.*")) return;
+        byte[] body = in.readNBytes((int) length);
+        if (body.length != length) return;
+        String clean = head.replaceAll("(?im)^(Proxy-Authorization|Connection|Proxy-Connection):[^\r\n]*\r\n", "")
+                .replaceFirst("\r\n", "\r\nConnection: close\r\n");
+        Socket proxy = dial(via, host, port);
+        String answer = sendPlain(proxy, clean, "", body);
+        if (status(answer).equals("407")) {
+            drop(proxy);
+            synchronized (proxyLogin) {
+                String login = loginFor(answer, via);
+                proxy = dial(via, host, port);
+                answer = sendPlain(proxy, clean, login, body);
+                if (status(answer).equals("407")) {
+                    drop(proxy);
+                    throw denied();
+                }
+            }
+        }
+        try {
+            back.write(answer.replaceAll("(?im)^(Connection|Proxy-Connection):[^\r\n]*\r\n", "")
+                    .replaceFirst("\r\n", "\r\nConnection: close\r\n").getBytes(StandardCharsets.ISO_8859_1));
+            back.flush();
+            copy(proxy, client);
+        } finally {
+            drop(proxy);
+        }
+    }
+
+    private static String sendPlain(Socket proxy, String head, String login, byte[] body) throws IOException {
+        OutputStream out = proxy.getOutputStream();
+        out.write(head.replaceFirst("\r\n", "\r\n" + java.util.regex.Matcher.quoteReplacement(login)).getBytes(StandardCharsets.ISO_8859_1));
+        out.write(body);
+        out.flush();
+        proxy.setSoTimeout(30_000);
+        String answer = readHead(proxy.getInputStream());
+        proxy.setSoTimeout(0);
+        return answer;
+    }
+
+    /** The login header for a proxy that answered 407. Throws, and ends the call's use of the proxy, if there is none to give. */
+    private String loginFor(String answer, UpstreamProxy via) throws IOException {
+        if (proxyDenied) throw new IOException("the proxy did not accept the login");
+        boolean basic = answer.matches("(?is).*\r\nProxy-Authenticate:[^\r\n]*Basic.*");
+        if (!basic && answer.matches("(?is).*\r\nProxy-Authenticate:\\s*(Digest|NTLM|Negotiate).*")) {
+            proxyWantsAnotherLogin = true;
+            proxyDenied = true;
+            throw new IOException("the proxy wants another kind of login");
+        }
+        String login = via.authorizationHeader();
+        if (login.isEmpty()) throw denied();
+        return login;
+    }
+
+    private IOException denied() {
+        proxyDenied = true;
+        proxyRefusals.add("407");
+        return new IOException("the proxy did not accept the login");
     }
 
     private static String connectThrough(Socket proxy, String host, int port, String login) throws IOException {
