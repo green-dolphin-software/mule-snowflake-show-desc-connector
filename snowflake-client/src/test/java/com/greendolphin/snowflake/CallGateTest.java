@@ -196,13 +196,13 @@ class CallGateTest {
     void theAllowList() {
         CallGate.Target t = CallGate.Target.of("jdbc:snowflake://myorg-acct.snowflakecomputing.com");
         assertEquals(new CallGate.Target("myorg-acct.snowflakecomputing.com", 443, false), t);
-        for (String h : new String[]{"myorg-acct.snowflakecomputing.com", "ocsp.snowflakecomputing.com", "sfc-va3-ds1-customer-stage.s3.us-west-2.amazonaws.com", "s3.eu-central-1.amazonaws.com", "s3.amazonaws.com", "sfcabc.blob.core.windows.net", "storage.googleapis.com", "bucket.storage.googleapis.com"}) assertTrue(t.allowsTunnel(h, 443), h);
+        for (String h : new String[]{"myorg-acct.snowflakecomputing.com", "ocsp.snowflakecomputing.com", "sfc-va3-ds1-customer-stage.s3.us-west-2.amazonaws.com", "s3.eu-central-1.amazonaws.com", "s3.amazonaws.com", "sfcabc.blob.core.windows.net", "storage.googleapis.com", "bucket.storage.googleapis.com", "storage.europe-west3.rep.googleapis.com", "acct.z12.blob.storage.azure.net"}) assertTrue(t.allowsTunnel(h, 443), h);
         for (String h : new String[]{"other-acct.snowflakecomputing.com", "amazonaws.com", "ec2.amazonaws.com", "s3.amazonaws.com.evil.example", "evils3.amazonaws.com", "googleapis.com", "compute.googleapis.com", "core.windows.net", "example.com"}) assertFalse(t.allowsTunnel(h, 443), h);
         assertFalse(t.allowsTunnel("myorg-acct.snowflakecomputing.com", 80));
         assertFalse(t.allowsPlain("myorg-acct.snowflakecomputing.com", 80));
         assertFalse(t.allowsPlain("myorg-acct.snowflakecomputing.com", 443));
-        for (String h : new String[]{"ocsp.digicert.com", "ocsp.snowflakecomputing.com", "crl3.digicert.com", "ocsp.r2m01.amazontrust.com", "o.ss2.us"}) assertTrue(t.allowsPlain(h, 80), h);
-        for (String h : new String[]{"example.com", "storage.googleapis.com", "amazontrust.com.evil.example"}) assertFalse(t.allowsPlain(h, 80), h);
+        for (String h : new String[]{"ocsp.digicert.com", "ocsp.snowflakecomputing.com", "crl3.digicert.com", "ocsp.r2m01.amazontrust.com", "o.ss2.us", "o.pki.goog", "c.pki.goog", "oneocsp.microsoft.com", "r11.o.lencr.org"}) assertTrue(t.allowsPlain(h, 80), h);
+        for (String h : new String[]{"example.com", "storage.googleapis.com", "amazontrust.com.evil.example", "o.pki.goog.evil.example", "evilo.lencr.org"}) assertFalse(t.allowsPlain(h, 80), h);
     }
 
     @Test
@@ -314,6 +314,74 @@ class CallGateTest {
         s.getOutputStream().write(("CONNECT 127.0.0.1:" + port + " HTTP/1.1\r\n" + auth(gate.secret()) + "\r\n").getBytes(StandardCharsets.US_ASCII));
         assertTrue(head(s.getInputStream()).startsWith("HTTP/1.1 200"));
         return (SSLSocket) ctx.getSocketFactory().createSocket(s, "127.0.0.1", port, true);
+    }
+
+    // What a company proxy sees of the password.
+
+    /** Runs {@code calls} tunnels of one call through a fake company proxy and returns the logins it was sent. */
+    private List<String> loginsSeen(String challenge, String accepted, int calls) throws Exception {
+        List<String> logins = new java.util.concurrent.CopyOnWriteArrayList<>();
+        upstream = new ServerSocket(0, 100, InetAddress.getByName("127.0.0.1"));
+        Thread t = new Thread(() -> {
+            while (!upstream.isClosed()) {
+                try (Socket s = upstream.accept()) {
+                    s.setSoTimeout(3000);
+                    String h = head(s.getInputStream());
+                    String login = h.lines().filter(l -> l.startsWith("Proxy-Authorization:")).findFirst().orElse(null);
+                    if (login != null) logins.add(login);
+                    boolean ok = login != null && login.equals("Proxy-Authorization: " + accepted);
+                    s.getOutputStream().write((ok ? "HTTP/1.1 200 OK\r\n\r\n" : "HTTP/1.1 407 No\r\nProxy-Authenticate: " + challenge + "\r\nContent-Length: 0\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                    s.getOutputStream().flush();
+                } catch (IOException e) {
+                    // closed
+                }
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+        Map<String, String> set = Map.of("http.useProxy", "true", "http.proxyHost", "127.0.0.1", "http.proxyPort", String.valueOf(upstream.getLocalPort()), "http.proxyUser", "bob", "http.proxyPassword", "pw", "http.nonProxyHosts", "");
+        Map<String, String> before = new java.util.HashMap<>();
+        set.forEach((k, v) -> before.put(k, System.setProperty(k, v)));
+        try {
+            gate = CallGate.open(new CallGate.Target("acct.snowflakecomputing.com", 443, false));
+            for (int i = 0; i < calls; i++) {
+                try (Socket s = new Socket("127.0.0.1", gate.port())) {
+                    s.setSoTimeout(5000);
+                    s.getOutputStream().write(("CONNECT acct.snowflakecomputing.com:443 HTTP/1.1\r\n" + auth(gate.secret()) + "\r\n").getBytes(StandardCharsets.US_ASCII));
+                    String answer = head(s.getInputStream());
+                    if (i == 0) tunnelOpened = answer.startsWith("HTTP/1.1 200");
+                } catch (IOException closedByTheGate) {
+                    // a refused tunnel
+                }
+            }
+        } finally {
+            before.forEach((k, v) -> {
+                if (v == null) System.clearProperty(k);
+                else System.setProperty(k, v);
+            });
+        }
+        return logins;
+    }
+
+    private boolean tunnelOpened;
+
+    @Test
+    void aWrongProxyPasswordIsTriedOnce() throws Exception {
+        assertEquals(1, loginsSeen("Basic realm=\"corp\"", "Basic something-else", 16).size());
+        assertTrue(gate.companyProxyRefusedLogin());
+    }
+
+    @Test
+    void theRightProxyPasswordOpensTheTunnel() throws Exception {
+        assertEquals(1, loginsSeen("Basic realm=\"corp\"", "Basic Ym9iOnB3", 1).size());
+        assertTrue(tunnelOpened);
+        assertFalse(gate.companyProxyRefusedLogin());
+    }
+
+    @Test
+    void thePasswordIsNotSentAsBasicToADigestOnlyProxy() throws Exception {
+        assertEquals(List.of(), loginsSeen("Digest realm=\"corp\", nonce=\"n\"", "never", 16));
+        assertTrue(gate.companyProxyWantsAnotherLogin());
     }
 
     // Which company proxy is used: the same settings the driver reads by itself in 0.1.2.

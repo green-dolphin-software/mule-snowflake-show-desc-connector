@@ -137,7 +137,18 @@ public class SnowflakeMetadataClient {
             throw e;
         }
         try {
-            return call.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+            while (true) {
+                long left = deadline - System.nanoTime();
+                try {
+                    return call.get(Math.min(left, TimeUnit.MILLISECONDS.toNanos(100)), TimeUnit.NANOSECONDS);
+                } catch (TimeoutException e) {
+                    if (gate != null && gate.companyProxyRefusedLogin()) {
+                        stop(call, gate);
+                        throw proxyLoginRefused();
+                    }
+                    if (deadline - System.nanoTime() <= 0) throw e;
+                }
+            }
         } catch (TimeoutException e) {
             stop(call, gate);
             throw new MetadataException(MetadataException.Kind.CONNECTIVITY, "Snowflake did not finish answering within " + callTimeout.toSeconds() + " seconds (the time limit was reached). If the statement needs longer, raise timeoutSeconds on the connection, up to " + MAX_TIMEOUT.toSeconds());
@@ -146,13 +157,15 @@ public class SnowflakeMetadataClient {
             Thread.currentThread().interrupt();
             throw new MetadataException(MetadataException.Kind.CONNECTIVITY, "Snowflake call was interrupted");
         } catch (ExecutionException e) {
-            if (gate != null && gate.companyProxyRefusedLogin()) {
-                throw new MetadataException(MetadataException.Kind.CONNECTIVITY, "Your HTTP proxy asked for a login that the connector could not give (with the time limit on, only Basic proxy logins are supported). Set timeoutSeconds to 0 on the connection to connect as in 0.1.2");
-            }
+            if (gate != null && gate.companyProxyRefusedLogin()) throw proxyLoginRefused();
             if (e.getCause() instanceof RuntimeException) throw (RuntimeException) e.getCause();
             if (e.getCause() instanceof Error) throw (Error) e.getCause();
             throw new MetadataException(MetadataException.Kind.SQL, "Snowflake call failed: " + e.getCause().getClass().getSimpleName());
         }
+    }
+
+    private static MetadataException proxyLoginRefused() {
+        return new MetadataException(MetadataException.Kind.CONNECTIVITY, "Your HTTP proxy asked for a login and did not accept one from the connector. Check the proxy user and password (they were tried once, not repeated). If the proxy needs something special, timeoutSeconds 0 on the connection connects as in 0.1.2");
     }
 
     /** Cuts the driver off first, so that nothing it does while unwinding (a retry, for example) can reach Snowflake. */

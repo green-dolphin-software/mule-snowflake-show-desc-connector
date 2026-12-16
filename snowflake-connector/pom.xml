@@ -8,7 +8,7 @@
   </parent>
   <groupId>ai.greendolphin.connectors</groupId>
   <artifactId>mule-snowflake-show-desc-connector</artifactId>
-  <version>0.1.3</version>
+  <version>0.1.4</version>
   <packaging>mule-extension</packaging>
   <properties><min.mule.version>4.6.0</min.mule.version></properties>
   <name>Snowflake SHOW/DESC for Mule 4 (by Green Dolphin Software)</name>

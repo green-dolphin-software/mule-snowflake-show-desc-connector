@@ -42,9 +42,11 @@ final class CallGate implements Closeable {
     private static final Pattern STORAGE = Pattern.compile(
             "([a-z0-9][a-z0-9.-]*\\.)?s3([.-][a-z0-9-]+)*\\.amazonaws\\.com(\\.cn)?"
             + "|[a-z0-9-]+\\.blob\\.core\\.(windows\\.net|chinacloudapi\\.cn|usgovcloudapi\\.net)"
-            + "|([a-z0-9][a-z0-9.-]*\\.)?storage\\.googleapis\\.com");
+            + "|[a-z0-9-]+\\.[a-z0-9-]+\\.blob\\.storage\\.azure\\.net"
+            + "|([a-z0-9][a-z0-9.-]*\\.)?storage\\.googleapis\\.com"
+            + "|storage\\.[a-z0-9-]+\\.rep\\.googleapis\\.com");
     private static final Pattern REVOCATION = Pattern.compile(
-            "(ocsp|crl)[0-9]*\\.[a-z0-9.-]+|([a-z0-9-]+\\.)+(amazontrust\\.com|digicert\\.com)|[ox]\\.ss2\\.us");
+            "(ocsp|crl)[0-9]*\\.[a-z0-9.-]+|([a-z0-9-]+\\.)+(amazontrust\\.com|digicert\\.com)|[ox]\\.ss2\\.us|[oc]\\.pki\\.goog|oneocsp\\.microsoft\\.com|([a-z0-9-]+\\.)*o\\.lencr\\.org");
 
     /** The configured server. {@code plain} is true only for a JDBC URL with ssl=off, which only the tests use. */
     record Target(String host, int port, boolean plain) {
@@ -88,6 +90,9 @@ final class CallGate implements Closeable {
     private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
     private final List<String> proxyRefusals = new CopyOnWriteArrayList<>();
     private volatile boolean proxyWantsAnotherLogin;
+    /** Set by the first login the company proxy did not accept. From then on this call does not contact the proxy again. */
+    private volatile boolean proxyDenied;
+    private final Object proxyLogin = new Object();
     private volatile boolean closed;
 
     static CallGate open(Target target) throws IOException {
@@ -207,9 +212,9 @@ final class CallGate implements Closeable {
             List<String> seen = observed;
             if (seen != null) seen.add(host);
             UpstreamProxy via = UpstreamProxy.forTarget(host, port);
-            upstream = dial(via, host, port);
+            if (proxyDenied) return;
+            upstream = tunnel && via != null ? openTunnelThrough(via, host, port) : dial(via, host, port);
             if (tunnel) {
-                if (via != null) openTunnelThrough(via, upstream, host, port);
                 back.write("HTTP/1.1 200 Connection established\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
                 back.flush();
                 // Only TLS goes through a tunnel: the first bytes must be a TLS handshake record.
@@ -329,20 +334,52 @@ final class CallGate implements Closeable {
         return tls;
     }
 
-    private void openTunnelThrough(UpstreamProxy via, Socket proxy, String host, int port) throws IOException {
+    /**
+     * Opens a tunnel through the company proxy. The proxy is first asked without a login, as the driver does, so a password is
+     * only sent to a proxy that asks for Basic. It is sent once: after a refusal the call never tries again, because
+     * companies lock accounts after a few wrong passwords.
+     */
+    private Socket openTunnelThrough(UpstreamProxy via, String host, int port) throws IOException {
+        Socket proxy = dial(via, host, port);
+        String answer = connectThrough(proxy, host, port, "");
+        if (status(answer).equals("200")) return proxy;
+        drop(proxy);
+        if (!status(answer).equals("407")) throw new IOException("the proxy did not open the tunnel");
+        synchronized (proxyLogin) {
+            if (proxyDenied) throw new IOException("the proxy did not accept the login");
+            boolean basic = answer.matches("(?is).*\r\nProxy-Authenticate:[^\r\n]*Basic.*");
+            if (!basic && answer.matches("(?is).*\r\nProxy-Authenticate:\\s*(Digest|NTLM|Negotiate).*")) {
+                proxyWantsAnotherLogin = true;
+                proxyDenied = true;
+                throw new IOException("the proxy wants another kind of login");
+            }
+            String login = via.authorizationHeader();
+            if (!login.isEmpty()) {
+                proxy = dial(via, host, port);
+                answer = connectThrough(proxy, host, port, login);
+                if (status(answer).equals("200")) return proxy;
+                drop(proxy);
+                if (!status(answer).equals("407")) throw new IOException("the proxy did not open the tunnel");
+            }
+            proxyDenied = true;
+            proxyRefusals.add("407");
+            throw new IOException("the proxy did not accept the login");
+        }
+    }
+
+    private static String connectThrough(Socket proxy, String host, int port, String login) throws IOException {
         String authority = host + ":" + port;
-        proxy.getOutputStream().write(("CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n" + via.authorizationHeader() + "\r\n").getBytes(StandardCharsets.UTF_8));
+        proxy.setSoTimeout(30_000);
+        proxy.getOutputStream().write(("CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n" + login + "\r\n").getBytes(StandardCharsets.UTF_8));
         proxy.getOutputStream().flush();
         String answer = readHead(proxy.getInputStream());
-        String status = answer.split("\r\n", 2)[0];
-        String[] parts = status.split(" ");
-        if (parts.length < 2 || !parts[1].equals("200")) {
-            if (parts.length >= 2 && parts[1].equals("407")) {
-                if (answer.matches("(?is).*\r\nProxy-Authenticate:\\s*(Digest|NTLM|Negotiate).*") && !answer.matches("(?is).*\r\nProxy-Authenticate:[^\r\n]*Basic.*")) proxyWantsAnotherLogin = true;
-                else proxyRefusals.add("407");
-            }
-            throw new IOException("the proxy did not open the tunnel");
-        }
+        proxy.setSoTimeout(0);
+        return answer;
+    }
+
+    private static String status(String answer) {
+        String[] parts = answer.split("\r\n", 2)[0].split(" ");
+        return parts.length < 2 ? "" : parts[1];
     }
 
     private static String readHead(InputStream in) throws IOException {
