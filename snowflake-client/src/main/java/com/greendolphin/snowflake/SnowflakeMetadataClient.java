@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -34,6 +35,24 @@ public class SnowflakeMetadataClient {
     public static final int DEFAULT_MAX_ROWS = 10_000;
 
     public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(60);
+    public static final Duration MAX_TIMEOUT = Duration.ofMinutes(30);
+
+    /**
+     * Most calls that can have a thread at the same time, counting calls that hit their limit and are still shutting
+     * down. A slot is freed only when the call's thread has ended, so stalled calls cannot pile up.
+     */
+    static final int MAX_CALLS = 16;
+    static final Semaphore SLOTS = new Semaphore(MAX_CALLS, true);
+    private String refusal;
+
+    /** A client for a connection whose settings were refused: every call fails with that reason and nothing is sent. */
+    public static SnowflakeMetadataClient refusing(String reason) {
+        SnowflakeMetadataClient c = new SnowflakeMetadataClient((ConnectionFactory) () -> {
+            throw new SQLException(reason);
+        });
+        c.refusal = reason;
+        return c;
+    }
 
     /** Limit for one call: login (including a warehouse start), statement, reading the rows and the driver's retries. */
     private final Duration callTimeout;
@@ -51,8 +70,8 @@ public class SnowflakeMetadataClient {
     }
 
     public SnowflakeMetadataClient(SnowflakeConfig cfg, Duration callTimeout) {
-        if (callTimeout == null || callTimeout.isZero() || callTimeout.isNegative()) {
-            throw new MetadataException(MetadataException.Kind.REJECTED, "The time limit must be 1 second or more");
+        if (callTimeout == null || callTimeout.compareTo(Duration.ofSeconds(1)) < 0 || callTimeout.compareTo(MAX_TIMEOUT) > 0) {
+            throw new MetadataException(MetadataException.Kind.REJECTED, "timeoutSeconds must be between 1 and " + MAX_TIMEOUT.toSeconds() + ". The time limit cannot be switched off");
         }
         this.cfg = cfg;
         this.factory = null;
@@ -67,30 +86,59 @@ public class SnowflakeMetadataClient {
 
     /** @return JSON array of row objects keyed by column name. */
     public String run(String statement, Integer maxRows) {
+        if (refusal != null) throw new MetadataException(MetadataException.Kind.REJECTED, refusal);
         String sql = StatementGuard.check(statement);
         int limit = maxRows == null ? DEFAULT_MAX_ROWS : Math.max(1, maxRows);
+        long deadline = System.nanoTime() + callTimeout.toNanos();
+        try {
+            if (!SLOTS.tryAcquire(callTimeout.toNanos(), TimeUnit.NANOSECONDS)) {
+                throw new MetadataException(MetadataException.Kind.CONNECTIVITY, "The time limit of " + callTimeout.toSeconds() + " seconds was reached while waiting: "
+                        + MAX_CALLS + " Snowflake calls are already running or shutting down. Nothing was sent");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new MetadataException(MetadataException.Kind.CONNECTIVITY, "Snowflake call was interrupted");
+        }
         CallGate gate;
         try {
             gate = factory == null ? CallGate.open() : null;
         } catch (IOException e) {
+            SLOTS.release();
             throw new MetadataException(MetadataException.Kind.CONNECTIVITY, "Could not open a local port for the Snowflake call");
         }
         ConnectionFactory opener = gate == null ? factory : () -> connect(gate.port());
         FutureTask<String> call = new FutureTask<>(() -> {
+            boolean endedWell = false;
             try {
-                return execute(opener, sql, limit);
+                String rows = execute(opener, sql, limit);
+                endedWell = true;
+                return rows;
             } finally {
-                if (gate != null) gate.release();
+                if (gate != null) gate.release(endedWell);
             }
         });
-        Thread worker = new Thread(call, CallGate.THREAD_PREFIX + "call");
+        // The slot is released by the thread itself, also when the task was cancelled before it began.
+        Thread worker = new Thread(() -> {
+            try {
+                call.run();
+            } finally {
+                if (gate != null) gate.close();
+                SLOTS.release();
+            }
+        }, CallGate.THREAD_PREFIX + "call");
         worker.setDaemon(true);
-        worker.start();
         try {
-            return call.get(callTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            worker.start();
+        } catch (RuntimeException | Error e) {
+            if (gate != null) gate.close();
+            SLOTS.release();
+            throw e;
+        }
+        try {
+            return call.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
             stop(call, gate);
-            throw new MetadataException(MetadataException.Kind.CONNECTIVITY, "Snowflake did not finish answering within " + callTimeout.toSeconds() + " seconds");
+            throw new MetadataException(MetadataException.Kind.CONNECTIVITY, "Snowflake did not finish answering within " + callTimeout.toSeconds() + " seconds (the time limit was reached). If the statement needs longer, raise timeoutSeconds on the connection, up to " + MAX_TIMEOUT.toSeconds());
         } catch (InterruptedException e) {
             stop(call, gate);
             Thread.currentThread().interrupt();

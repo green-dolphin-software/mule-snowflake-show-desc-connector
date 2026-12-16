@@ -95,6 +95,84 @@ class StallTest {
         assertThrows(MetadataException.class, () -> client(Duration.ZERO));
     }
 
+    @Test
+    void theLimitHasAMaximumAndTheErrorSaysHowToRaiseIt() {
+        assertThrows(MetadataException.class, () -> client(Duration.ofSeconds(1801)));
+        assertThrows(MetadataException.class, () -> client(Duration.ofSeconds(-1)));
+        client(Duration.ofSeconds(1800));
+        mode = Mode.STALL_QUERY;
+        MetadataException e = assertThrows(MetadataException.class, () -> client(Duration.ofSeconds(4)).run("SHOW TABLES", null));
+        assertTrue(e.getMessage().contains("time limit was reached") && e.getMessage().contains("raise timeoutSeconds"), e.getMessage());
+    }
+
+    @Test
+    void manyStalledCallsInARowDoNotPileUp() throws Exception {
+        assertNothingLeft();
+        mode = Mode.STALL_QUERY;
+        SnowflakeMetadataClient c = client(Duration.ofSeconds(3));
+        int most = 0;
+        for (int i = 0; i < 40; i++) {
+            MetadataException e = assertThrows(MetadataException.class, () -> c.run("SHOW TABLES", null));
+            assertEquals(MetadataException.Kind.CONNECTIVITY, e.kind(), e.getMessage());
+            int alive = (int) Thread.getAllStackTraces().keySet().stream()
+                    .filter(t -> t.isAlive() && t.getName().equals("snowflake-show-desc-call")).count();
+            most = Math.max(most, alive);
+        }
+        System.out.println("most call threads alive during 40 stalled calls: " + most);
+        assertTrue(most <= SnowflakeMetadataClient.MAX_CALLS, "call threads alive: " + most);
+        assertTrue(count("query-request") <= 40, "a query was sent again: " + count("query-request"));
+        assertNothingLeft();
+        assertEquals(SnowflakeMetadataClient.MAX_CALLS, SnowflakeMetadataClient.SLOTS.availablePermits());
+    }
+
+    @Test
+    void whenEverySlotIsTakenACallFailsAtTheLimitAndSendsNothing() throws Exception {
+        assertNothingLeft();
+        mode = Mode.SLOW_OK;
+        SnowflakeMetadataClient.SLOTS.acquire(SnowflakeMetadataClient.MAX_CALLS);
+        try {
+            MetadataException e = assertThrows(MetadataException.class, () -> client(Duration.ofSeconds(2)).run("SHOW TABLES", null));
+            assertEquals(MetadataException.Kind.CONNECTIVITY, e.kind());
+            assertTrue(e.getMessage().contains("Nothing was sent"), e.getMessage());
+            assertTrue(paths.isEmpty(), paths.toString());
+        } finally {
+            SnowflakeMetadataClient.SLOTS.release(SnowflakeMetadataClient.MAX_CALLS);
+        }
+    }
+
+    @Test
+    void anAccountThatCouldChangeTheUrlIsRefused() {
+        for (String bad : new String[]{null, "", " ", "evil.example/", "evil.example/?x=", "a?b", "a&useProxy=false", "a#b", "user@evil.example", "evil.example:8080", "a b", "a\nb", "a%2fb"}) {
+            MetadataException e = assertThrows(MetadataException.class, () -> SnowflakeConfig.urlForAccount(bad), String.valueOf(bad));
+            assertEquals(MetadataException.Kind.REJECTED, e.kind());
+        }
+        for (String good : new String[]{"MYORG-MYACCOUNT", "xy12345.eu-central-1", "xy12345.us-east-2.aws", "my_org-acct1"}) {
+            assertEquals("jdbc:snowflake://" + good.toLowerCase() + ".snowflakecomputing.com", SnowflakeConfig.urlForAccount(good));
+        }
+        MetadataException e = assertThrows(MetadataException.class, () -> SnowflakeMetadataClient.refusing("bad account").run("SHOW TABLES", null));
+        assertEquals(MetadataException.Kind.REJECTED, e.kind());
+    }
+
+    @Test
+    void roleWarehouseDatabaseAndSchemaCannotAddParameters() throws Exception {
+        mode = Mode.STALL_LOGIN;
+        String odd = "x&injected=1/?y=#z";
+        SnowflakeMetadataClient c = new SnowflakeMetadataClient(new SnowflakeConfig("jdbc:snowflake://127.0.0.1:" + server.getLocalPort() + "/?ssl=off&account=test",
+                "u", "p", null, odd, odd, odd, odd), Duration.ofSeconds(4));
+        assertThrows(MetadataException.class, () -> c.run("SHOW TABLES", null));
+        String login = paths.stream().filter(p -> p.contains("login-request")).findFirst().orElseThrow();
+        java.util.Map<String, String> query = new java.util.HashMap<>();
+        for (String kv : java.net.URI.create(login).getRawQuery().split("&")) {
+            String[] parts = kv.split("=", 2);
+            query.put(parts[0], java.net.URLDecoder.decode(parts[1], StandardCharsets.UTF_8));
+        }
+        assertFalse(query.containsKey("injected"), login);
+        assertEquals(odd, query.get("roleName"), login);
+        assertEquals(odd, query.get("warehouse"), login);
+        assertEquals(odd, query.get("databaseName"), login);
+        assertEquals(odd, query.get("schemaName"), login);
+    }
+
     private SnowflakeMetadataClient client(Duration limit) {
         return new SnowflakeMetadataClient(new SnowflakeConfig("jdbc:snowflake://127.0.0.1:" + server.getLocalPort() + "/?ssl=off&account=test",
                 "u", "p", null, null, null, null, null), limit);

@@ -43,13 +43,17 @@ public class SnowflakeConnectionProvider implements CachedConnectionProvider<Sno
     @Parameter
     @Optional(defaultValue = "60")
     @DisplayName("Time limit (seconds)")
-    @Summary("Limit for one operation, including sign-in and a warehouse that has to start. Raise it for a slow SHOW on a large account.")
+    @Summary("Limit for one operation, including sign-in and a warehouse that has to start. Raise it for a slow SHOW on a large account, up to 1800.")
     private int timeoutSeconds;
 
     @Override
     public SnowflakeConnection connect() {
-        return new SnowflakeConnection(new SnowflakeMetadataClient(new SnowflakeConfig(
-                SnowflakeConfig.urlForAccount(account), user, password, privateKeyPem, role, warehouse, database, schema), java.time.Duration.ofSeconds(timeoutSeconds)));
+        try {
+            return new SnowflakeConnection(new SnowflakeMetadataClient(new SnowflakeConfig(
+                    SnowflakeConfig.urlForAccount(account), user, password, privateKeyPem, role, warehouse, database, schema), java.time.Duration.ofSeconds(timeoutSeconds)));
+        } catch (MetadataException e) {
+            return new SnowflakeConnection(SnowflakeMetadataClient.refusing(e.getMessage()));
+        }
     }
 
     @Override

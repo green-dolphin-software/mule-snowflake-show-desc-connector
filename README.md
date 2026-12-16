@@ -4,10 +4,13 @@ A free Mule 4 connector module that runs Snowflake `SHOW` and `DESCRIBE` stateme
 
 ## Time limit
 
-Each operation is limited to 60 seconds and then fails with `SNOWFLAKE-META:CONNECTIVITY`. Change it with `timeoutSeconds` on the connection, for example `timeoutSeconds="180"` for a slow `SHOW` on a large account.
+Each operation is limited to 60 seconds. When the limit is reached it fails with `SNOWFLAKE-META:CONNECTIVITY` and the message says so. If a statement needs longer, for example a slow `SHOW` on a large account, raise the limit with `timeoutSeconds` on the connection: `timeoutSeconds="180"`. It can be 1 to 1800 (30 minutes) and cannot be switched off.
 
 - The limit covers everything: sign-in, waiting for a warehouse to start (a slow warehouse start counts), the statement, reading the rows and the driver's own retries. When it runs out, the connector closes the call's connections and nothing is sent again.
 - A statement may still finish in Snowflake after the limit. It only reads, so nothing changes there.
+- The driver retries a failed request at most 3 times (its own default is 7). These operations only read, so let your flow retry if you want more.
+- After the limit, the call's thread can take a short while to end. At most 16 calls run or shut down at the same time in one app; a further call waits for a free place, within its own time limit.
+- `account` may only contain letters, digits, dot, hyphen and underscore. Anything else is refused with `SNOWFLAKE-META:REJECTED` before connecting.
 - To be able to stop the driver, the connector routes each call through a short-lived proxy on `127.0.0.1`. TLS to Snowflake stays end to end. An HTTP proxy set for the JVM (`https.proxyHost`) is used; a proxy that needs a username and password is not supported.
 
 ## Why

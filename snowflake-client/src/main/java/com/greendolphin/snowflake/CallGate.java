@@ -14,6 +14,7 @@ import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Deque;
+import java.util.concurrent.TimeUnit;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -28,17 +29,20 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 final class CallGate implements Closeable {
     static final String THREAD_PREFIX = "snowflake-show-desc-";
     /** The driver keeps one HTTP client per proxy address, so ports are reused. */
-    private static final Deque<Integer> FREE_PORTS = new ConcurrentLinkedDeque<>();
+    private static final Deque<Idle> FREE_PORTS = new ConcurrentLinkedDeque<>();
+
+    /** A port of a call that did not end well rests first, in case a driver thread of that call still knows it. */
+    private record Idle(int port, long readyAt) {}
 
     private final ServerSocket server;
     private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
 
     static CallGate open() throws IOException {
-        Integer port;
-        while ((port = FREE_PORTS.pollFirst()) != null) {
+        for (Idle idle : FREE_PORTS) {
+            if (idle.readyAt() - System.nanoTime() > 0 || !FREE_PORTS.remove(idle)) continue;
             try {
-                return new CallGate(port);
+                return new CallGate(idle.port());
             } catch (IOException taken) {
                 // somebody else has the port now; try the next one
             }
@@ -56,9 +60,9 @@ final class CallGate implements Closeable {
     }
 
     /** Called by the call's own thread when the driver is done with this port, and only then. */
-    void release() {
+    void release(boolean endedWell) {
         close();
-        FREE_PORTS.addLast(port());
+        FREE_PORTS.addLast(new Idle(port(), System.nanoTime() + (endedWell ? 0 : TimeUnit.MINUTES.toNanos(5))));
     }
 
     private void start(String role, Runnable r) {

@@ -6,6 +6,10 @@ public record SnowflakeConfig(String jdbcUrl, String user, String password, Stri
 
     /** @param account account identifier such as ORG-ACCOUNT; builds the standard JDBC URL. */
     public static String urlForAccount(String account) {
+        // The account becomes part of the URL: a slash, ? or & could change the host or add driver settings.
+        if (account == null || !account.matches("[A-Za-z0-9._-]+")) {
+            throw new MetadataException(MetadataException.Kind.REJECTED, "The account identifier may only contain letters, digits, dot, hyphen and underscore, for example MYORG-MYACCOUNT");
+        }
         return "jdbc:snowflake://" + account.toLowerCase() + ".snowflakecomputing.com";
     }
 }
