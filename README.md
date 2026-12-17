@@ -80,7 +80,7 @@ Needs JDK 17 and Maven 3.9. The connector's parent is not in Maven Central: add 
 
 ## Changes
 
-- **0.1.4** A wrong proxy password is tried once per call (earlier versions and the driver sent it many times, which can lock the proxy user; the driver's cloud metadata probes, which also carried it, are switched off), and the password is no longer sent as Basic to a proxy that only offers Digest, NTLM or Negotiate. More hosts are allowed for accounts on Google Cloud and Azure.
+- **0.1.4** Please use this version: with a wrong proxy password, 0.1.3 tries it several times and can lock the proxy user. A wrong proxy password is tried once per call (earlier versions and the driver sent it many times, which can lock the proxy user; the driver's cloud metadata probes, which also carried it, are switched off), and the password is no longer sent as Basic to a proxy that only offers Digest, NTLM or Negotiate. More hosts are allowed for accounts on Google Cloud and Azure.
 - **0.1.3** A reply that stops halfway no longer hangs the call. Each operation has a time limit, 60 seconds unless you change it (see Time limit). Security fix: the `account` value is now checked; in 0.1.2 and earlier a crafted value could send the sign-in, including a password, to another server.
 - **0.1.2** The client code is now packed inside the connector jar, so it installs without any other file from this project. MUnit suite extended with chained-statement cases (`SHOW ...; DROP ...` and `SHOW ... ->> DROP ...` are rejected) and a live `DESC`.
 - **0.1.1** Security fix: 0.1.0 let a second statement through when it was chained with Snowflake's `->>` pipe. The check is now an allow-list. Use 0.1.1 or later.
