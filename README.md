@@ -128,7 +128,7 @@ What is accepted, for all three operations (the text is checked as one statement
 
   <flow name="describeOrders">
     <snowflake-meta:describe config-ref="Snowflake_Meta_Config" objectType="TABLE" name="MYDB.PUBLIC.ORDERS" maxRows="500"/>
-    <logger level="INFO" message="#[sizeOf(payload)] columns"/>
+    <logger level="INFO" message="#[sizeOf(payload) ++ ' columns']"/>
   </flow>
 
   <flow name="rejectedExample">
