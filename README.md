@@ -11,13 +11,13 @@ Each operation is limited to 60 seconds. When the limit is reached it fails with
 - The driver retries a failed request at most 3 times (its own default is 7). These operations only read, so let your flow retry if you want more.
 - After the limit, the call's thread can take a short while to end. At most 16 calls run or shut down at the same time in one app; a further call waits for a free place, within its own time limit.
 - `account` may only contain letters, digits, dot, hyphen and underscore. Anything else is refused with `SNOWFLAKE-META:REJECTED` before connecting.
-- To be able to stop the driver, the connector routes each call through a short-lived proxy inside your app. It listens on `127.0.0.1` only, on a random port, only while a call runs, and only for the driver, which holds a random secret. It forwards TLS to your Snowflake account and to Snowflake's result storage (S3, Azure Blob Storage, Google Cloud Storage), plus the driver's certificate revocation checks. It does not decrypt or log anything: the driver checks Snowflake's certificate itself.
+- To be able to stop the driver, the connector routes each call through a short-lived proxy inside your app. It listens on `127.0.0.1` only, on a random port, only while a call runs, and only for the driver, which holds a random secret. It forwards TLS to your Snowflake account and to Snowflake's result storage (S3, Azure Blob Storage, Google Cloud Storage), and allows the hosts of certificate revocation checks (the driver has OCSP switched off by default). It does not decrypt or log anything: the driver checks Snowflake's certificate itself.
 
 ### Proxies
 
 If you reach Snowflake through an HTTP proxy, keep your settings as they are. The connector uses the same JVM settings as the driver did in 0.1.2: `http.useProxy` with `http.proxyHost` and `http.proxyPort` (and `http.proxyUser`, `http.proxyPassword` if the proxy wants a login, or the `https.` variants), `http.nonProxyHosts`, or the standard `https.proxyHost` and `https.proxyPort`.
 
-With the time limit on, the connector gives a proxy a Basic login itself. If the proxy offers only Digest, NTLM or Negotiate, that call is handed to the driver to connect as in 0.1.2: it still returns by the time limit, but a stalled connection is not cut off behind it. If anything else about your network does not work with the limit on, set `timeoutSeconds="0"`: the connector then connects exactly as 0.1.2 did, with none of the above. Without the limit, a Snowflake reply that stops partway can hang the call.
+With the time limit on, the connector gives a proxy a Basic login itself. If the proxy offers only Digest, NTLM or Negotiate, that call is handed to the driver to connect as in 0.1.2: it still returns by the time limit, but a stalled connection is not cut off behind it. Such a call takes a few seconds longer than in 0.1.2 (about 3 seconds in our tests). The password is only sent as Basic to a proxy that offers Basic. If anything else about your network does not work with the limit on, set `timeoutSeconds="0"`: the connector then connects exactly as 0.1.2 did, with none of the above. Without the limit, a Snowflake reply that stops partway can hang the call.
 
 ## Why
 
@@ -80,7 +80,7 @@ Needs JDK 17 and Maven 3.9. The connector's parent is not in Maven Central: add 
 
 ## Changes
 
-- **0.1.4** A wrong proxy password is tried once per call (earlier versions and the driver sent it many times, which can lock the proxy user; the driver's cloud metadata probes, which also carried it, are switched off), and the password is no longer sent as Basic to a proxy that only offers Digest, NTLM or Negotiate. More certificate-check and storage hosts for accounts on Google Cloud and Azure.
+- **0.1.4** A wrong proxy password is tried once per call (earlier versions and the driver sent it many times, which can lock the proxy user; the driver's cloud metadata probes, which also carried it, are switched off), and the password is no longer sent as Basic to a proxy that only offers Digest, NTLM or Negotiate. More hosts are allowed for accounts on Google Cloud and Azure.
 - **0.1.3** A reply that stops halfway no longer hangs the call. Each operation has a time limit, 60 seconds unless you change it (see Time limit). Security fix: the `account` value is now checked; in 0.1.2 and earlier a crafted value could send the sign-in, including a password, to another server.
 - **0.1.2** The client code is now packed inside the connector jar, so it installs without any other file from this project. MUnit suite extended with chained-statement cases (`SHOW ...; DROP ...` and `SHOW ... ->> DROP ...` are rejected) and a live `DESC`.
 - **0.1.1** Security fix: 0.1.0 let a second statement through when it was chained with Snowflake's `->>` pipe. The check is now an allow-list. Use 0.1.1 or later.

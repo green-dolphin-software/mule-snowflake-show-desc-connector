@@ -334,7 +334,7 @@ class CallGateTest {
                     String login = h.lines().filter(l -> l.startsWith("Proxy-Authorization:")).findFirst().orElse(null);
                     if (login != null) logins.add(login);
                     boolean ok = login != null && login.equals("Proxy-Authorization: " + accepted);
-                    s.getOutputStream().write((ok ? "HTTP/1.1 200 OK\r\n\r\n" : "HTTP/1.1 407 No\r\nProxy-Authenticate: " + challenge + "\r\nContent-Length: 0\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                    s.getOutputStream().write((ok ? "HTTP/1.1 200 OK\r\n\r\n" : "HTTP/1.1 407 No\r\n" + (challenge == null ? "" : "Proxy-Authenticate: " + challenge + "\r\n") + "Content-Length: 0\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
                     s.getOutputStream().flush();
                 } catch (IOException e) {
                     // closed
@@ -368,6 +368,44 @@ class CallGateTest {
     }
 
     private boolean tunnelOpened;
+
+    // The fake proxies below would accept the password, so a password that is sent by mistake shows up.
+
+    @Test
+    void basicInsideAQuotedRealmIsNotAnOffer() throws Exception {
+        assertEquals(List.of(), loginsSeen("Digest realm=\"Basic users\", nonce=\"n\"", "Basic Ym9iOnB3", 4));
+        assertTrue(gate.companyProxyWantsAnotherLogin());
+    }
+
+    @Test
+    void noPasswordForABearerProxy() throws Exception {
+        assertEquals(List.of(), loginsSeen("Bearer realm=\"x\"", "Basic Ym9iOnB3", 4));
+        assertTrue(gate.companyProxyRefusedLogin());
+        assertFalse(gate.companyProxyLoginSent());
+    }
+
+    @Test
+    void noPasswordForAKerberosProxy() throws Exception {
+        assertEquals(List.of(), loginsSeen("Kerberos", "Basic Ym9iOnB3", 4));
+        assertTrue(gate.companyProxyRefusedLogin());
+    }
+
+    @Test
+    void noPasswordForA407WithoutAnOffer() throws Exception {
+        assertEquals(List.of(), loginsSeen(null, "Basic Ym9iOnB3", 4));
+        assertTrue(gate.companyProxyRefusedLogin());
+    }
+
+    @Test
+    void whichHeadersOfferBasic() {
+        for (String v : new String[]{"Basic", "basic realm=\"x\"", "Negotiate, Basic realm=x", "Digest realm=\"a\", nonce=\"n\", Basic realm=\"b\"", "NTLM,Basic"}) {
+            assertTrue(CallGate.offers("HTTP/1.1 407 No\r\nProxy-Authenticate: " + v + "\r\n\r\n", "Basic"), v);
+        }
+        assertTrue(CallGate.offers("HTTP/1.1 407 No\r\nProxy-Authenticate: NTLM\r\nProxy-Authenticate: Basic realm=\"x\"\r\n\r\n", "Basic"));
+        for (String v : new String[]{"Digest realm=\"a, Basic b\"", "Digest realm=\"say \\\"hi\\\", Basic\"", "BasicPlus", "Bearer realm=\"Basic\"", ""}) {
+            assertFalse(CallGate.offers("HTTP/1.1 407 No\r\nProxy-Authenticate: " + v + "\r\n\r\n", "Basic"), v);
+        }
+    }
 
     private static final String CERT_CHECK = "GET http://ocsp.digicert.com/ HTTP/1.1";
 

@@ -92,6 +92,7 @@ final class CallGate implements Closeable {
     private volatile boolean proxyWantsAnotherLogin;
     /** Set by the first login the company proxy did not accept. From then on this call does not contact the proxy again. */
     private volatile boolean proxyDenied;
+    private volatile boolean proxyLoginSent;
     private final Object proxyLogin = new Object();
     private volatile boolean closed;
 
@@ -134,6 +135,11 @@ final class CallGate implements Closeable {
     /** True if a company proxy answered 407, so the caller can say what to do about it. */
     boolean companyProxyRefusedLogin() {
         return !proxyRefusals.isEmpty();
+    }
+
+    /** True if this call sent the proxy user and password, so an error can say which of the two things happened. */
+    boolean companyProxyLoginSent() {
+        return proxyLoginSent;
     }
 
     /** True if a company proxy wants a kind of login that only the driver itself can give (Digest, NTLM, Negotiate). */
@@ -405,15 +411,28 @@ final class CallGate implements Closeable {
     /** The login header for a proxy that answered 407. Throws, and ends the call's use of the proxy, if there is none to give. */
     private String loginFor(String answer, UpstreamProxy via) throws IOException {
         if (proxyDenied) throw new IOException("the proxy did not accept the login");
-        boolean basic = answer.matches("(?is).*\r\nProxy-Authenticate:[^\r\n]*Basic.*");
-        if (!basic && answer.matches("(?is).*\r\nProxy-Authenticate:\\s*(Digest|NTLM|Negotiate).*")) {
-            proxyWantsAnotherLogin = true;
-            proxyDenied = true;
-            throw new IOException("the proxy wants another kind of login");
+        if (!offers(answer, "Basic")) {
+            if (offers(answer, "Digest|NTLM|Negotiate")) {
+                proxyWantsAnotherLogin = true;
+                proxyDenied = true;
+                throw new IOException("the proxy wants another kind of login");
+            }
+            throw denied();
         }
         String login = via.authorizationHeader();
         if (login.isEmpty()) throw denied();
+        proxyLoginSent = true;
         return login;
+    }
+
+    /** True if a Proxy-Authenticate line names one of the schemes. Quoted text, such as a realm, does not count. */
+    static boolean offers(String answer, String schemes) {
+        for (String line : answer.split("\r\n")) {
+            if (!line.regionMatches(true, 0, "Proxy-Authenticate:", 0, 19)) continue;
+            String value = line.substring(19).replaceAll("\"(\\\\.|[^\"\\\\])*\"", "");
+            if (value.matches("(?i)(.*,)?\\s*(" + schemes + ")(\\s.*|,.*|$)")) return true;
+        }
+        return false;
     }
 
     private IOException denied() {
