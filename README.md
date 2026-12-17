@@ -4,6 +4,8 @@
 
 A free Mule 4 connector module that runs Snowflake `SHOW` and `DESCRIBE` statements and returns the rows as JSON, by Green Dolphin Software.
 
+Page: [https://greendolphin.ai/plugins/mule-snowflake](https://greendolphin.ai/plugins/mule-snowflake)
+
 ## What it does
 
 - Three operations, `snowflake-meta:show`, `snowflake-meta:describe` and `snowflake-meta:run-metadata-statement`. Each runs one statement with JDBC `Statement.execute()` and reads `getResultSet()`, so `SHOW` and `DESC` return rows.
@@ -58,13 +60,13 @@ Add a global config with an `account-connection`:
 
 **Credentials.** For a key pair, generate an RSA key pair, store the private key as unencrypted PKCS8 PEM in your secure properties, and register the public key on the user in Snowflake (`ALTER USER <user> SET RSA_PUBLIC_KEY='...'`). Keep keys and passwords in secure properties; never commit them.
 
-**Smallest permissions.** The connector only runs `SHOW`/`DESC`, so give the user a role with only the rights needed to see the objects you want to list (`SHOW` and `DESC` only return objects the role can see). We have not confirmed an exact minimal privilege list per object type from the source: check Snowflake's documentation for the statements you use. The connection test runs `SHOW PARAMETERS LIKE 'TIMEZONE' IN SESSION`, which needs no special object rights.
+**Smallest permissions.** The connector only runs `SHOW`/`DESC`, so give the user a role with only the rights needed to see the objects you want to list (`SHOW` and `DESC` only return objects the role can see). For example, `SHOW TABLES` lists objects on which the current role has at least one privilege, and it does not need a running warehouse. For other object types, check Snowflake's documentation for the statement you use. The connection test runs `SHOW PARAMETERS LIKE 'TIMEZONE' IN SESSION`, which needs no special object rights.
 
 ## Operations
 
 All three return a JSON array (media type `application/json`) with one object per row, keyed by column name, in column order. Numbers and booleans stay numbers and booleans, `null` stays `null`, everything else (dates, timestamps and so on) is a string. A statement with no result set returns `[]`.
 
-All three take the optional input `maxRows` (integer, default `10000`, minimum `1`; smaller values are raised to 1). The result is cut at that many rows; there is no upper cap.
+All three take the optional input `maxRows` (integer, default `10000`, minimum `1`; smaller values are raised to 1). The connector passes it to the JDBC driver as a row limit, so the result is cut at that many rows on the client side. It does not change what Snowflake runs. Snowflake itself limits some statements: without `LIMIT`, `SHOW TABLES` returns an error when the result is larger than 10,000 rows, and `LIMIT` cannot be above 10000. On a large account that error comes back as `SNOWFLAKE-META:SQL` (not a cut list), and raising `maxRows` does not help. Narrow the statement instead, for example `SHOW TABLES IN SCHEMA MYDB.PUBLIC`, or use `LIMIT` with `FROM` to page through the list.
 
 ### Show (`snowflake-meta:show`)
 
@@ -75,11 +77,13 @@ All three take the optional input `maxRows` (integer, default `10000`, minimum `
 
 Runs `SHOW <objects>`.
 
+Shortened example:
+
 ```json
 [{"name":"ANALYTICS","kind":"STANDARD","owner":"SYSADMIN","retention_time":"1"}]
 ```
 
-(Columns are whatever Snowflake returns for that statement; the sample is shortened.)
+(Shortened example. Columns are whatever Snowflake returns for that statement.)
 
 ### Describe (`snowflake-meta:describe`)
 
@@ -90,6 +94,8 @@ Runs `SHOW <objects>`.
 | `maxRows` | integer | no | Default 10000. |
 
 Runs `DESC <objectType> <name>`.
+
+Shortened example:
 
 ```json
 [{"name":"ID","type":"NUMBER(38,0)","kind":"COLUMN","null?":"N"}]
@@ -153,7 +159,7 @@ Error messages carry only the Snowflake error code, never credentials, keys or s
 
 ## Limits and privacy
 
-- **Rows:** 10000 per call unless you set `maxRows`.
+- **Rows:** 10000 per call by default; `maxRows` sets the client-side cut. Snowflake itself returns an error for `SHOW TABLES` above 10,000 rows without `LIMIT` (see Operations).
 - **Time:** 60 seconds per operation by default, up to 1800; see below.
 - **Retries:** the driver retries a failed request at most 3 times; nothing else is repeated by the connector.
 - **Concurrency:** at most 16 calls run or shut down at the same time in one app.
@@ -164,7 +170,7 @@ Error messages carry only the Snowflake error code, never credentials, keys or s
 
 Each operation is limited to 60 seconds. When the limit is reached it fails with `SNOWFLAKE-META:CONNECTIVITY` and the message says so. If a statement needs longer, for example a slow `SHOW` on a large account, raise the limit with `timeoutSeconds` on the connection: `timeoutSeconds="180"`. It can be 1 to 1800 (30 minutes). `timeoutSeconds="0"` switches the limit off (see Proxies).
 
-- The limit covers everything: sign-in, waiting for a warehouse to start (a slow warehouse start counts), the statement, reading the rows and the driver's own retries. When it runs out, the connector closes the call's connections and nothing is sent again.
+- The limit covers everything: sign-in, waiting for a warehouse to start (if your statement needs one, a slow start counts), the statement, reading the rows and the driver's own retries. When it runs out, the connector closes the call's connections and nothing is sent again.
 - A statement may still finish in Snowflake after the limit. It only reads, so nothing changes there.
 - The driver retries a failed request at most 3 times (its own default is 7). These operations only read, so let your flow retry if you want more.
 - After the limit, the call's thread can take a short while to end. At most 16 calls run or shut down at the same time in one app; a further call waits for a free place, within its own time limit.
