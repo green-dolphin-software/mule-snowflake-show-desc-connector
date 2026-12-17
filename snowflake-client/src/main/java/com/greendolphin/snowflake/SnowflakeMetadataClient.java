@@ -90,7 +90,7 @@ public class SnowflakeMetadataClient {
         String sql = StatementGuard.check(statement);
         int limit = maxRows == null ? DEFAULT_MAX_ROWS : Math.max(1, maxRows);
         // No limit: exactly as in 0.1.2. The caller's own thread, the driver's own connection and proxy handling, nothing added.
-        if (factory == null && callTimeout.isZero()) return execute(() -> connect(null), sql, limit);
+        if (factory == null && callTimeout.isZero()) return execute(() -> connect(null, false), sql, limit);
         long deadline = System.nanoTime() + callTimeout.toNanos();
         try {
             if (!SLOTS.tryAcquire(callTimeout.toNanos(), TimeUnit.NANOSECONDS)) {
@@ -108,7 +108,7 @@ public class SnowflakeMetadataClient {
             SLOTS.release();
             throw new MetadataException(MetadataException.Kind.CONNECTIVITY, "Could not open a local port for the Snowflake call");
         }
-        ConnectionFactory opener = gate == null ? factory : () -> connect(gate);
+        ConnectionFactory opener = gate == null ? factory : () -> connect(gate, true);
         FutureTask<String> call = new FutureTask<>(() -> {
             try {
                 return execute(opener, sql, limit);
@@ -116,7 +116,7 @@ public class SnowflakeMetadataClient {
                 if (gate == null || !gate.companyProxyWantsAnotherLogin() || Thread.currentThread().isInterrupted()) throw e;
                 // The company proxy wants Digest, NTLM or similar, which only the driver can do. Nothing has reached
                 // Snowflake yet, so connect as in 0.1.2. The caller still gets an answer by the time limit.
-                return execute(() -> connect(null), sql, limit);
+                return execute(() -> connect(null, true), sql, limit);
             }
         });
         // The slot is released by the thread itself, also when the task was cancelled before it began.
@@ -203,8 +203,11 @@ public class SnowflakeMetadataClient {
         return o.toString();
     }
 
-    private Connection connect(CallGate gate) throws SQLException {
+    private Connection connect(CallGate gate, boolean withLimit) throws SQLException {
         Properties p = new Properties();
+        // Only key and password sign-in are offered, so the driver has no use for its AWS / Azure / Google metadata probes.
+        // They would go through a company proxy, each with the proxy password. With the limit off, nothing is changed.
+        if (withLimit) p.put("disablePlatformDetection", "true");
         p.put("user", cfg.user());
         p.put("application", "GreenDolphinMuleShowDesc");
         if (gate != null) {
