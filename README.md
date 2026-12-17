@@ -185,7 +185,7 @@ With the time limit on, the connector gives a proxy a Basic login itself. If the
 
 ## Why
 
-Users have reported that MuleSoft's Snowflake connector returns `-2` instead of rows for statements such as `SHOW EXTERNAL TABLES IN DATABASE ...` and `DESC TABLE ...`. This was requested in Salesforce IdeaExchange as ["Show, Desc snowflake statement execution operation in snowflake connector"](https://ideas.salesforce.com/s/idea/a0B8W00000QKxquUAD). We have not tested MuleSoft's connector ourselves. This module fills that gap for metadata statements. It is a separate module, not a replacement for MuleSoft's connector: use that one for queries and writes.
+A MuleSoft user reported that MuleSoft's Snowflake connector returns `-2` instead of rows for statements such as `SHOW EXTERNAL TABLES IN DATABASE ...` and `DESC TABLE ...`. This was requested in Salesforce IdeaExchange as ["Show, Desc snowflake statement execution operation in snowflake connector"](https://ideas.salesforce.com/s/idea/a0B8W00000QKxquUAD). We have not tested MuleSoft's connector ourselves. This module fills that gap for metadata statements. It is a separate module, not a replacement for MuleSoft's connector: use that one for queries and writes.
 
 Not affiliated with or endorsed by Snowflake or MuleSoft.
 
