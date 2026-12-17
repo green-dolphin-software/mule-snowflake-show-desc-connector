@@ -429,7 +429,7 @@ final class CallGate implements Closeable {
     static boolean offers(String answer, String schemes) {
         for (String line : answer.split("\r\n")) {
             if (!line.regionMatches(true, 0, "Proxy-Authenticate:", 0, 19)) continue;
-            String value = line.substring(19).replaceAll("\"(\\\\.|[^\"\\\\])*\"", "");
+            String value = line.substring(19).replaceAll("\"(?:[^\"\\\\]++|\\\\.)*+\"", "");
             if (value.matches("(?i)(.*,)?\\s*(" + schemes + ")(\\s.*|,.*|$)")) return true;
         }
         return false;

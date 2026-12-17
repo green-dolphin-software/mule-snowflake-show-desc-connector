@@ -397,6 +397,13 @@ class CallGateTest {
     }
 
     @Test
+    void aVeryLongQuotedRealmDoesNotOverflowTheStack() {
+        String realm = "a".repeat(20000) + "\\\"b".repeat(5000);
+        assertFalse(CallGate.offers("HTTP/1.1 407 No\r\nProxy-Authenticate: Digest realm=\"" + realm + "\"\r\n\r\n", "Basic"));
+        assertTrue(CallGate.offers("HTTP/1.1 407 No\r\nProxy-Authenticate: Basic realm=\"" + realm + "\"\r\n\r\n", "Basic"));
+    }
+
+    @Test
     void whichHeadersOfferBasic() {
         for (String v : new String[]{"Basic", "basic realm=\"x\"", "Negotiate, Basic realm=x", "Digest realm=\"a\", nonce=\"n\", Basic realm=\"b\"", "NTLM,Basic"}) {
             assertTrue(CallGate.offers("HTTP/1.1 407 No\r\nProxy-Authenticate: " + v + "\r\n\r\n", "Basic"), v);
