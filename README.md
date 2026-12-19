@@ -193,7 +193,7 @@ A MuleSoft user reported that MuleSoft's Snowflake connector returns `-2` instea
 
 ## Versions and changes
 
-- **0.1.7** Display name is now "Green Dolphin SHOW/DESC helper for Snowflake". Nothing else changes: same Maven coordinates, same `snowflake-meta:` prefix, same operations and error codes.
+- **0.1.7** Display name is now "Green Dolphin SHOW/DESC helper for Snowflake". Anypoint Studio shows it as "Green Dolphin SHOW-DESC helper for Snowflake" (a slash in the name breaks the build), so that is the right file. Nothing else changes: same Maven coordinates, same `snowflake-meta:` prefix, same operations and error codes.
 - **0.1.6** Our own icon now shows inside the connector file (Studio and the Mule tools), and the connector file carries full project details (description, MIT licence, authors, source link). No change to what the connector does.
 - **0.1.5** A proxy that sends a very long quoted realm in its sign-in request no longer makes the check fail with a stack overflow. No other change.
 - **0.1.4** Use 0.1.4 or later: with a wrong proxy password, 0.1.3 tries it several times and can lock the proxy user. A wrong proxy password is tried once per call (earlier versions and the driver sent it many times, which can lock the proxy user; the driver's cloud metadata probes, which also carried it, are switched off), and the password is no longer sent as Basic to a proxy that only offers Digest, NTLM or Negotiate. More hosts are allowed for accounts on Google Cloud and Azure.
