@@ -8,10 +8,10 @@
   </parent>
   <groupId>ai.greendolphin.connectors</groupId>
   <artifactId>mule-snowflake-show-desc-connector</artifactId>
-  <version>0.1.6</version>
+  <version>0.1.7</version>
   <packaging>mule-extension</packaging>
   <properties><min.mule.version>4.6.0</min.mule.version></properties>
-  <name>Snowflake SHOW/DESC for Mule 4 (by Green Dolphin Software)</name>
+  <name>Green Dolphin SHOW/DESC helper for Snowflake</name>
   <description>Free Mule 4 connector that runs Snowflake SHOW and DESCRIBE statements and returns the rows as JSON. By Green Dolphin Software. Not affiliated with Snowflake or MuleSoft.</description>
   <url>https://greendolphin.ai/plugins/mule-snowflake</url>
   <licenses><license><name>MIT License</name><url>https://github.com/green-dolphin-software/mule-snowflake-show-desc-connector/blob/main/LICENSE</url><distribution>repo</distribution></license></licenses>

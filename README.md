@@ -23,10 +23,10 @@ This connector is independent of Snowflake and MuleSoft and is not endorsed by e
 
 ## Install
 
-Download `mule-snowflake-show-desc-connector-0.1.6-mule-plugin.jar` and `mule-snowflake-show-desc-connector-0.1.6.pom` from the [latest release](https://github.com/green-dolphin-software/mule-snowflake-show-desc-connector/releases/latest) and put them in your local Maven repository (the client code is packed inside the jar; nothing else from this project is needed):
+Download `mule-snowflake-show-desc-connector-0.1.7-mule-plugin.jar` and `mule-snowflake-show-desc-connector-0.1.7.pom` from the [latest release](https://github.com/green-dolphin-software/mule-snowflake-show-desc-connector/releases/latest) and put them in your local Maven repository (the client code is packed inside the jar; nothing else from this project is needed):
 
 ```
-mvn install:install-file -Dfile=mule-snowflake-show-desc-connector-0.1.6-mule-plugin.jar -DpomFile=mule-snowflake-show-desc-connector-0.1.6.pom -Dclassifier=mule-plugin -Dpackaging=jar
+mvn install:install-file -Dfile=mule-snowflake-show-desc-connector-0.1.7-mule-plugin.jar -DpomFile=mule-snowflake-show-desc-connector-0.1.7.pom -Dclassifier=mule-plugin -Dpackaging=jar
 ```
 
 Then add it to your Mule app's `pom.xml`:
@@ -35,7 +35,7 @@ Then add it to your Mule app's `pom.xml`:
 <dependency>
   <groupId>ai.greendolphin.connectors</groupId>
   <artifactId>mule-snowflake-show-desc-connector</artifactId>
-  <version>0.1.6</version>
+  <version>0.1.7</version>
   <classifier>mule-plugin</classifier>
 </dependency>
 ```
@@ -193,6 +193,7 @@ A MuleSoft user reported that MuleSoft's Snowflake connector returns `-2` instea
 
 ## Versions and changes
 
+- **0.1.7** Display name is now "Green Dolphin SHOW/DESC helper for Snowflake". Nothing else changes: same Maven coordinates, same `snowflake-meta:` prefix, same operations and error codes.
 - **0.1.6** Our own icon now shows inside the connector file (Studio and the Mule tools), and the connector file carries full project details (description, MIT licence, authors, source link). No change to what the connector does.
 - **0.1.5** A proxy that sends a very long quoted realm in its sign-in request no longer makes the check fail with a stack overflow. No other change.
 - **0.1.4** Use 0.1.4 or later: with a wrong proxy password, 0.1.3 tries it several times and can lock the proxy user. A wrong proxy password is tried once per call (earlier versions and the driver sent it many times, which can lock the proxy user; the driver's cloud metadata probes, which also carried it, are switched off), and the password is no longer sent as Basic to a proxy that only offers Digest, NTLM or Negotiate. More hosts are allowed for accounts on Google Cloud and Azure.

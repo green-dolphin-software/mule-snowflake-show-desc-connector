@@ -10,7 +10,7 @@ import org.mule.sdk.api.meta.JavaVersion;
 /** Run Snowflake SHOW / DESCRIBE statements from Mule 4, by Green Dolphin Software. */
 @JavaVersionSupport({JavaVersion.JAVA_17})
 @Xml(prefix = "snowflake-meta")
-@Extension(name = "Snowflake Metadata")
+@Extension(name = "Green Dolphin SHOW-DESC helper for Snowflake")
 @Configurations(SnowflakeConfiguration.class)
 @ErrorTypes(SnowflakeError.class)
 public class SnowflakeExtension {
