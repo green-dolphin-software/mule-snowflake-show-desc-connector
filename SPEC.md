@@ -1,4 +1,4 @@
-# SPEC - Snowflake SHOW/DESC for Mule 4 (by Green Dolphin Software)
+# SPEC - Green Dolphin SHOW/DESC helper for Snowflake
 
 Unit tests use an in-memory database; the live tests run against a real Snowflake account.
 

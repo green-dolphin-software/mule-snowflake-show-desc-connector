@@ -1,10 +1,14 @@
-# Snowflake SHOW/DESC for Mule 4
+# Green Dolphin SHOW/DESC helper for Snowflake
 
 <img src="assets/icon.svg" alt="" width="96">
 
 A free Mule 4 connector module that runs Snowflake `SHOW` and `DESCRIBE` statements and returns the rows as JSON, by Green Dolphin Software.
 
+Compatible with Mule 4.
+
 Page: [https://greendolphin.ai/plugins/mule-snowflake](https://greendolphin.ai/plugins/mule-snowflake)
+
+This connector is independent of Snowflake and MuleSoft and is not endorsed by either. Snowflake is a trademark of Snowflake Inc. MuleSoft is a trademark of Salesforce, Inc.
 
 ## What it does
 
@@ -186,8 +190,6 @@ With the time limit on, the connector gives a proxy a Basic login itself. If the
 ## Why
 
 A MuleSoft user reported that MuleSoft's Snowflake connector returns `-2` instead of rows for statements such as `SHOW EXTERNAL TABLES IN DATABASE ...` and `DESC TABLE ...`. This was requested in Salesforce IdeaExchange as ["Show, Desc snowflake statement execution operation in snowflake connector"](https://ideas.salesforce.com/s/idea/a0B8W00000QKxquUAD). We have not tested MuleSoft's connector ourselves. This module fills that gap for metadata statements. It is a separate module, not a replacement for MuleSoft's connector: use that one for queries and writes.
-
-Not affiliated with or endorsed by Snowflake or MuleSoft.
 
 ## Versions and changes
 
